@@ -600,6 +600,30 @@
           "commit": "cd0d4cbe9246"
         }
       ]
+    },
+    "0.54.0": {
+      "date": "2026-11-29",
+      "summary": "The page-image cache is now a reading copy: it can be reduced to 100 dpi and records what each image is (page size in points, dpi, pixels), while a scan re-renders the pages it reads at the collection's model resolution — so a reduced image is never sent to a model. New `pha render --status` and `--downscale` manage it, and scan/status offer the sweep when disk space runs low.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "renders",
+          "text": "record what each page image is in .render.json, and reduce the cache to a reading resolution",
+          "commit": "45cc5bf"
+        },
+        {
+          "type": "feat",
+          "scope": "scan",
+          "text": "render only the pages a pass reads, at the model resolution; a rescan no longer rewrites skipped pages",
+          "commit": "45cc5bf"
+        },
+        {
+          "type": "feat",
+          "scope": "cli",
+          "text": "pha render --status and --downscale, with a disk-pressure hint in scan and status",
+          "commit": "45cc5bf"
+        }
+      ]
     }
   }
 }
