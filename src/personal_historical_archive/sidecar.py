@@ -228,6 +228,25 @@ def effective_render(cfg, sidecar: Sidecar | None) -> tuple[int, int, int]:
     )
 
 
+def effective_reading(cfg, sidecar: Sidecar | None) -> tuple[int, int, int]:
+    """(reading_dpi, max_image_px, jpeg_quality) for the always-local reading copy.
+
+    The reading copy is what `pha serve` and the PHA view plugin show; it is
+    reduced from the render resolution once a page no longer has to be read by a
+    model. It never exceeds the render resolution (a collection rendered at
+    72 dpi is not enlarged to 100), and `render.reading_dpi: 0`/`null` in the
+    sidecar (or `extraction.reading_dpi: 0` in config.yaml) disables the
+    reduction, keeping full-resolution images.
+    """
+    dpi, max_px, jq = effective_render(cfg, sidecar)
+    raw = (sidecar.render if sidecar else {}).get("reading_dpi", cfg.reading_dpi)
+    try:
+        target = 0 if raw is None else max(0, int(raw))
+    except (TypeError, ValueError):
+        target = 0
+    return (min(dpi, target) if target > 0 else dpi), max_px, jq
+
+
 def resolve_stages(cfg, sel_dir: Path, stem: str | None = None,
                    sidecar_stem: str | None = None) -> dict:
     """Resolve a document/collection's effective processing.

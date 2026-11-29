@@ -38,7 +38,7 @@ def _stub_scan(monkeypatch, pages: int, stall_on: set[int]):
     """Render `pages` pages and transcribe them, raising ModelStall on some."""
     page_total = pages
 
-    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         return [out_dir / f"p{i:03d}.jpg" for i in range(1, page_total + 1)]
 

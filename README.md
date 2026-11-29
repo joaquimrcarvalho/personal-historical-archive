@@ -310,14 +310,29 @@ Model notes for a new machine:
   model id) next to a document/collection;
   `dropbox/collections/COLX/palaeographer -> minimax-vl` for MiniMax, or
   `-> qwen-local-19-20c-books` for a local 19th–20th c. printed-book model.
-- **Renders**: default `render_dpi: 72` is fast and adequate for printed
-  books (qwen reads fine at 72 dpi). Bump it in `config.yaml` if your source
-  needs more detail. Rendered page images are cached under
-  `renders/<content-sha>/`. Changing a document's content supersedes that
-  folder, and `pha rm` (or `--purge`) / `pha bundle --move` remove the document — so orphaned
-  render folders are deleted automatically when no other document still uses
-  their content hash. Anything left behind (pre-existing orphans, manual
-  deletions) can be swept with `pha prune` (`--dry-run` to preview).
+- **Renders are a reading copy**: default `render_dpi: 72` is fast and
+  adequate for printed books (qwen reads fine at 72 dpi). Bump it in
+  `config.yaml` if your source needs more detail. Rendered page images are
+  cached under `renders/<content-sha>/`, and that cache serves the *reader*
+  (`pha serve`, the PHA view plugin, an agent asking to see a page) — not the
+  palaeographer, which re-renders the pages it is about to read at the
+  collection's `render_dpi`. So the cache may be reduced to a much smaller
+  **reading resolution**: `render.reading_dpi` (collection `pha.yaml`) or
+  `extraction.reading_dpi` (config.yaml), default **100**; `0`/`null` keeps
+  full-resolution images. `pha render --status` reports the cache by resolution
+  and the free disk, and `pha render --downscale --all` (add `--dry-run`)
+  reduces every document that is still above its reading resolution. A scan
+  never feeds a reduced image to a model: it re-renders the pages it reads, and
+  reuses a page already at the configured resolution. `.render.json` in each
+  render folder records what the images are (page size in points, dpi, pixels),
+  so a later reduction is exact; a folder without it is reported as untracked
+  and measured from the source once. Changing a document's content supersedes
+  that folder, and `pha rm` (or `--purge`) / `pha bundle --move` remove the
+  document — so orphaned render folders are deleted automatically when no other
+  document still uses their content hash. Anything left behind (pre-existing
+  orphans, manual deletions) can be swept with `pha prune` (`--dry-run` to
+  preview). When free disk drops below `extraction.disk_low_gb` (default 10),
+  `pha scan`/`pha status` prints the downscale suggestion after their report.
 - **Duplicate edited folders**: an older pha could write one edited variant into
   two folders, `edited-<editor>` and `edited-<editor>@<model>` (the bare name
   recorded that the model was unknown at write time). They are one variant and

@@ -182,8 +182,11 @@ def make_server(cfg: Config) -> FastMCP:
         Args:
             document_id: id from `pha_list_documents`.
             page_no: the page number (1-based PDF/page number).
-            include_image: also return the cached page render as base64 JPEG
-                (the image that was sent to the model to read this page).
+            include_image: also return the cached page render as base64 JPEG.
+                This is the READING COPY (`render.reading_dpi`, default 100 dpi)
+                once a document has been swept — enough to look at a passage,
+                not the model-resolution image a scan reads. A page is
+                re-rendered at the collection's render_dpi before it is read.
 
         Returns, when present:
             transcribed: the faithful raw transcription (palaeographer output).
@@ -262,7 +265,8 @@ def make_server(cfg: Config) -> FastMCP:
             # `pha page --json`, so both surfaces agree. Always a list, and
             # `data` is the parsed record object (not the raw JSON string).
             out["encoded"] = db.page_records(conn, document_id, page_no)
-            # cached page render (the image the model actually read)
+            # cached page render: the reading copy. A scan re-renders the pages
+            # it reads at the collection's render_dpi (see render_cache.py).
             render = addresses.render_path(cfg, doc, page_no, page["source_name"])
             out["render"] = str(render) if render else None
             out["render_exists"] = render is not None

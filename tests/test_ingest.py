@@ -1671,7 +1671,7 @@ def _stub_ingest(monkeypatch, ingest_mod, index_impl):
 
     monkeypatch.setattr(ingest_mod, "page_count", lambda path: 1)
 
-    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         f = out_dir / "p001.jpg"
         f.write_bytes(b"jpeg")

@@ -204,6 +204,20 @@ def cmd_scan(cfg: Config, args) -> None:
                   f"(model stalled): {stalled_pages} — re-run `pha scan` to retry them",
                   file=sys.stderr)
     print(f"scanned {res['scanned']} file(s): {summary}")
+    _print_space_hint(cfg)
+
+
+def _print_space_hint(cfg: Config) -> None:
+    """Offer the reading-copy sweep when the disk is nearly full (see
+    render_maintenance.space_hint). Never a prompt: a scan runs unattended."""
+    from .render_maintenance import space_hint
+
+    try:
+        hint = space_hint(cfg)
+    except Exception:  # noqa: BLE001 - a hint must never fail the command
+        return
+    if hint:
+        print(f"  ⚠ {hint}")
 
 
 def _print_scan_plan(res: dict) -> None:
@@ -1976,6 +1990,7 @@ def cmd_status(cfg: Config, args) -> None:
                   "records; let a later bulk encode rewrite them)")
     finally:
         conn.close()
+    _print_space_hint(cfg)
 
 
 def _inbox_held(cfg: Config) -> list:
@@ -3273,31 +3288,96 @@ def cmd_prune(cfg: Config, args) -> None:
         conn.close()
 
 
+def _render_documents(cfg: Config, conn, args) -> list:
+    """The documents a `pha render` invocation covers (--all/--doc/--path)."""
+    from .ingest import discover
+
+    if getattr(args, "all", False):
+        return conn.execute("SELECT * FROM documents ORDER BY id").fetchall()
+    if getattr(args, "doc", None) is not None:
+        doc = db.get_document(conn, int(args.doc))
+        if doc is None:
+            print(f"no document #{args.doc}", file=sys.stderr)
+            sys.exit(2)
+        return [doc]
+    root = cfg.dropbox
+    if getattr(args, "path", None):
+        root = Path(args.path)
+        if not root.is_absolute():
+            root = cfg.dropbox / root
+    files = discover(cfg.dropbox, cfg.dir_documents, root=root)
+    return [d for d in (db.get_document_by_path(conn, str(f)) for f in files) if d]
+
+
+def _cmd_render_downscale(cfg: Config, conn, docs, args) -> None:
+    """`pha render --downscale`: reduce the cache to the reading resolution."""
+    from .render_maintenance import downscale_document
+
+    if not docs:
+        print("no scanned documents matched (nothing to downscale)")
+        return
+    dry_run = bool(getattr(args, "dry_run", False))
+    to_dpi = getattr(args, "to", None)
+    focused = len(docs) == 1
+    changed = skipped = 0
+    before = saved = 0
+    for d in docs:
+        res = downscale_document(cfg, conn, d, to_dpi=to_dpi, dry_run=dry_run)
+        if res["action"] == "skipped":
+            skipped += 1
+            if focused:
+                print(f"  {d['filename']}: {res['reason']}")
+            continue
+        changed += 1
+        before += int(res["before"])
+        saved += int(res["saved"])
+        verb = "would reduce" if dry_run else "reduced"
+        mark = "≈" if res["estimated"] else ""
+        print(f"  {verb} {res['pages']} page(s) of #{res['doc_id']} {d['filename']} "
+              f"to {res['target_dpi']} dpi: {res['before']/2**20:.1f} MiB -> "
+              f"{(res['before'] - res['saved'])/2**20:.1f} MiB "
+              f"({mark}{res['saved']/2**20:.1f} MiB saved)")
+        if res["failed"]:
+            print(f"    ! {res['failed']} page(s) left alone (page size unknown — no "
+                  f"state entry and the source is unreadable)", file=sys.stderr)
+    verb = "would free" if dry_run else "freed"
+    mark = "≈ " if dry_run else ""
+    print(f"{changed} document(s) {'to downscale' if dry_run else 'downscaled'}; "
+          f"{skipped} skipped; {verb} {mark}{saved/2**30:.2f} GiB"
+          + (f" (from {before/2**30:.2f} GiB)" if changed else ""))
+
+
 def cmd_render(cfg: Config, args) -> None:
-    """Render the page images missing from the cache, from each document's source.
+    """Render the page images missing from the cache, from each document's source,
+    or reduce the cache to the reading resolution (`--downscale`).
 
     Renders are a derived cache keyed by content hash, and a hand-over ships
     none — so a document this archive never scanned has no images when its text
-    comes back from the worker. This rebuilds them locally with the sidecar's
-    settings (no transfer, no model call)."""
-    from .ingest import _render_image_count, discover, render_document_pages
+    comes back from the worker. Missing images are rebuilt locally (no transfer,
+    no model call) at the READING resolution: they are for looking at, not for a
+    model to read (see render_cache.py). `--downscale` reduces a cache that is
+    still at the model resolution; `--status` reports where the cache stands."""
+    from .ingest import _render_image_count, render_document_pages
+    from .render_maintenance import status_report
 
+    if getattr(args, "status", False):
+        conn = db.connect(cfg.db_path, readonly=True)
+        try:
+            print(status_report(cfg, conn))
+        finally:
+            conn.close()
+        return
     conn = db.connect(cfg.db_path)
     try:
-        if getattr(args, "doc", None) is not None:
-            doc = db.get_document(conn, int(args.doc))
-            if doc is None:
-                print(f"no document #{args.doc}", file=sys.stderr)
+        docs = _render_documents(cfg, conn, args)
+        if getattr(args, "downscale", False):
+            if not getattr(args, "all", False) and getattr(args, "doc", None) is None \
+                    and not getattr(args, "path", None):
+                print("error: --downscale needs a scope: --doc N, --path P or --all",
+                      file=sys.stderr)
                 sys.exit(2)
-            docs = [doc]
-        else:
-            root = cfg.dropbox
-            if getattr(args, "path", None):
-                root = Path(args.path)
-                if not root.is_absolute():
-                    root = cfg.dropbox / root
-            files = discover(cfg.dropbox, cfg.dir_documents, root=root)
-            docs = [d for d in (db.get_document_by_path(conn, str(f)) for f in files) if d]
+            _cmd_render_downscale(cfg, conn, docs, args)
+            return
         if not docs:
             print("no scanned documents matched (nothing to render)")
             return
@@ -5597,10 +5677,22 @@ def main(argv: list[str] | None = None) -> None:
                      help="with --library-variants: sweep only this document id")
     prn.set_defaults(fn=cmd_prune)
 
-    rn = sub.add_parser("render", help="render page images missing from the cache (from the source)")
+    rn = sub.add_parser(
+        "render",
+        help="render missing page images, or reduce the cache to its reading resolution")
     rn.add_argument("--path", default=None, help="only documents under this dropbox path")
     rn.add_argument("--doc", type=int, default=None, help="only this document id")
-    rn.add_argument("--dry-run", action="store_true", help="report what would be rendered")
+    rn.add_argument("--dry-run", action="store_true",
+                    help="report what would be rendered/downscaled; write nothing")
+    rn.add_argument("--status", action="store_true",
+                    help="report the cache by resolution, and the free disk space")
+    rn.add_argument("--downscale", action="store_true",
+                    help="reduce full-resolution page images to the reading dpi "
+                         "(render.reading_dpi / extraction.reading_dpi)")
+    rn.add_argument("--to", type=int, default=None,
+                    help="with --downscale: target dpi (never above the collection's render_dpi)")
+    rn.add_argument("--all", action="store_true",
+                    help="with --downscale: every document (otherwise give --doc or --path)")
     rn.set_defaults(fn=cmd_render)
 
     pr = sub.add_parser("prompts", help="show prompt resolution")

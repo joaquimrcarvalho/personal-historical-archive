@@ -639,6 +639,16 @@ class Config:
     render_dpi: int
     max_image_px: int
     jpeg_quality: int
+    # reading_dpi: the resolution of the always-local reading copy a page image
+    # is reduced to once it no longer has to be read by a model. The renders
+    # cache serves the viewer (`pha serve`, the PHA view plugin) and an agent's
+    # "show me the original" requests, not the palaeographer — that re-renders
+    # the pages it reads at `render_dpi`. 0 disables the reduction (a collection
+    # that must keep full-resolution images sets it to 0 or `reading_dpi: null`).
+    reading_dpi: int
+    # disk_low_gb: free space below which `pha scan`/`pha encode` and
+    # `pha status` suggest `pha render --downscale` (see render_cache.py).
+    disk_low_gb: int
     chunk_chars: int
     chunk_overlap: int
     concurrency: int
@@ -892,6 +902,8 @@ class Config:
             render_dpi=int(ext.get("render_dpi", 200)),
             max_image_px=int(ext.get("max_image_px", 1800)),
             jpeg_quality=int(ext.get("jpeg_quality", 88)),
+            reading_dpi=_reading_dpi(ext.get("reading_dpi", 100)),
+            disk_low_gb=int(ext.get("disk_low_gb", 10)),
             chunk_chars=int(ext.get("chunk_chars", 2000)),
             chunk_overlap=int(ext.get("chunk_overlap", 200)),
             concurrency=int(ext.get("concurrency", 1)),
@@ -1548,6 +1560,22 @@ def _opt_int(v) -> int | None:
 def _p(root: Path, s: str) -> Path:
     p = Path(s).expanduser()  # support '~/...' paths in config.yaml
     return p if p.is_absolute() else (root / p).resolve()
+
+
+def _reading_dpi(value, default: int = 100) -> int:
+    """Parse `extraction.reading_dpi`: an integer, or null/0 for "no reduction".
+
+    The render cache is reduced to this dpi once a page no longer has to be read
+    by a model (see `render_cache.py`). `null`/0 disables the reduction (every
+    image stays at the render resolution); an unparsable value falls back to
+    `default` rather than silently turning the feature off.
+    """
+    if value is None:
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
 
 
 def _archive_is_seedable(archive_dir: Path, *, pointed_at: bool) -> bool:

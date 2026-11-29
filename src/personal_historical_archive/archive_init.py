@@ -146,6 +146,8 @@ pha search "query"               # search the extracted text
 pha review [--doc N]             # import human corrections from library/
 pha reindex [--doc N] [--page P]        # re-embed what changed (--force: everything)
 pha prune [--dry-run]            # delete orphaned render image caches
+pha render --status              # page-image cache: sizes, resolutions, free disk
+pha render --downscale --all     # shrink page images to the reading resolution
 pha version [--short]            # which pha is running, and where it is installed
 pha help                         # full command list
 pha help agents                  # agent conventions
@@ -309,6 +311,11 @@ A skill added by hand is yours: pha never overwrites it.
 - Rendered page images are cached under `renders/<content-sha>/`. Orphaned
   folders (from a changed or removed document) are cleaned up automatically;
   sweep any leftovers with `pha prune [--dry-run]`.
+- The render cache serves the READER (the viewer and the PHA view plugin), not
+  the palaeographer: `pha render --status` shows it, and
+  `pha render --downscale --all` reduces it to the reading resolution (default
+  100 dpi) when disk space is tight. A scan re-renders the pages it reads at the
+  collection's resolution, so a reduced image is never fed to a model.
 - Editing a page file under `library/` is a human correction: run `pha review`
   to import it, then `pha reindex --doc N` for that document. Re-indexing is
   incremental (only the changed chunks are embedded), so one corrected page

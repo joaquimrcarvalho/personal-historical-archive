@@ -52,8 +52,16 @@ def test_render_document_pages_builds_the_missing_cache(cfg):
         assert not (cfg.renders / sha).exists(), "the fixture must start with no renders"
         res = render_document_pages(cfg, conn, doc_id, verbose=False)
         assert res["action"] == "rendered" and res["images"] == 3
-        assert sorted(p.name for p in (cfg.renders / sha).iterdir()) == \
+        # the page images, plus the hidden .render.json bookkeeping that records
+        # what each image is (see render_cache.py)
+        assert sorted(p.name for p in (cfg.renders / sha).iterdir()
+                      if not p.name.startswith(".")) == \
             ["p001.jpg", "p002.jpg", "p003.jpg"]
+        # These images are for LOOKING AT, not for a model to read: they are
+        # built at the reading resolution (default 100 dpi), and the state says so.
+        from personal_historical_archive import render_cache
+        state = render_cache.load(cfg.renders / sha)
+        assert {render_cache.page_entry(state, n)["dpi"] for n in (1, 2, 3)} == {100}
     finally:
         conn.close()
 

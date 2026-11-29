@@ -17,6 +17,7 @@ def is_supported(name: str) -> bool:
 def render_document(
     path: Path, out_dir: Path, dpi: int = 200, max_px: int = 1800, jpeg_quality: int = 88,
     prefix: str | None = None, pages: set[int] | None = None,
+    meta: list[dict] | None = None,
 ) -> list[Path]:
     """Render every page of a PDF (or a single image) to JPEG files, returning their paths.
 
@@ -28,7 +29,14 @@ def render_document(
     (an empty set renders nothing). The output file names keep the ABSOLUTE
     page index (p001.jpg) so a caller can map a returned path back to the page
     number that produced it. Used by `pha test` to render only a sample of a
-    large document instead of every page."""
+    large document instead of every page.
+
+    `meta`, when given, is appended one entry per rendered page with what the
+    cache needs to know later: the page's long edge in POINTS (the physical
+    size, independent of the resolution it was rendered at), the dpi asked for
+    and the pixel long edge actually produced (the `max_px` cap can lower it).
+    See `render_cache.py` — the reading-copy reduction derives its target pixel
+    size from the points, so a capped render is not mistaken for a small page."""
     out_dir.mkdir(parents=True, exist_ok=True)
     images: list[Path] = []
     with fitz.open(str(path)) as doc:
@@ -43,6 +51,13 @@ def render_document(
             name = f"{prefix}.jpg" if prefix else f"p{i + 1:03d}.jpg"
             out = out_dir / name
             out.write_bytes(pix.tobytes("jpeg", jpg_quality=jpeg_quality))
+            if meta is not None:
+                meta.append({
+                    "page": i + 1,
+                    "pt": round(max(rect.width, rect.height), 2),
+                    "dpi": int(dpi),
+                    "px": max(pix.width, pix.height),
+                })
             images.append(out)
     return images
 

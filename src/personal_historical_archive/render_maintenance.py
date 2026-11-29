@@ -1,0 +1,340 @@
+"""Document-level render-cache maintenance: the reading-copy sweep and its report.
+
+`render_cache.py` owns one folder's state and the JPEG re-encoding; this module
+owns the decisions that need the database and the collection sidecars:
+
+* which pages of a document are above the reading resolution (`status_report`);
+* the sweep that reduces them, reading only the cached JPEGs (`downscale_document`);
+* the warning printed when the disk runs low (`space_hint`).
+
+The sweep resizes the image already in the cache, so a document whose source is
+dataless on iCloud is not downloaded just to shrink a picture. The physical page
+size needed for an exact target comes from `.render.json`; only an UNTRACKED
+folder (written before that bookkeeping existed) is measured from the source
+once, because a 300-dpi render capped at `max_image_px` cannot reveal its true
+page size from its pixels alone. That first pass therefore opens each source
+once — run it per collection if the sources are cloud-evicted.
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pymupdf
+
+from . import db, render_cache
+from .config import Config
+from .extract import is_supported
+from .sidecar import effective_reading, effective_render, resolve_sidecar
+
+# Rough share of a full-resolution page image that SURVIVES a 100-dpi reduction:
+# a 350-page sample across 68 documents of this archive measured 0.28 of the
+# bytes (72% freed). Used only for the "about Y GiB" lines; the exact figure per
+# document comes from `pha render --downscale --dry-run`.
+READING_SIZE_SHARE = 0.30
+
+
+def doc_sidecar(cfg: Config, path: Path):
+    """The merged pha.yaml for a document path (same rule as `ingest`)."""
+    path = Path(path)
+    if path.is_dir():
+        return resolve_sidecar(cfg.dropbox, path)
+    return resolve_sidecar(cfg.dropbox, path.parent, stem=path.stem)
+
+
+def render_settings(cfg: Config, doc) -> tuple[int, int, int]:
+    return effective_render(cfg, doc_sidecar(cfg, Path(doc["path"] or "")))
+
+
+def reading_settings(cfg: Config, doc) -> tuple[int, int, int]:
+    return effective_reading(cfg, doc_sidecar(cfg, Path(doc["path"] or "")))
+
+
+def _render_dir(cfg: Config, doc) -> Path | None:
+    sha = doc["sha256"] or ""
+    return (cfg.renders / sha) if sha else None
+
+
+def _page_images(rdir: Path, rows) -> list[tuple[int, Path]]:
+    """(page_no, image path) pairs that actually exist in the folder."""
+    out: list[tuple[int, Path]] = []
+    if rows:
+        for r in rows:
+            n = int(r["page_no"])
+            p = render_cache.page_image(rdir, n, r["source_name"])
+            if p.is_file():
+                out.append((n, p))
+        return out
+    # no page rows yet (a received document rendered before its first scan):
+    # fall back to the files in page order.
+    for i, p in enumerate(render_cache.image_files(rdir), 1):
+        out.append((i, p))
+    return out
+
+
+def _source_points(path: Path, pages: list[int]) -> dict[int, float]:
+    """Long edge in POINTS for the named pages, read from the source once.
+
+    Only called for images the cache has no record of; a failure is not fatal —
+    those pages are reported and left alone rather than resized on a guess."""
+    out: dict[int, float] = {}
+    try:
+        if path.is_dir():
+            images = [f for f in sorted(path.iterdir())
+                      if f.is_file() and not f.name.startswith(".") and is_supported(f.name)]
+            for n in pages:
+                if 1 <= n <= len(images):
+                    with pymupdf.open(str(images[n - 1])) as d:
+                        r = d[0].rect
+                    out[n] = max(r.width, r.height)
+        else:
+            with pymupdf.open(str(path)) as d:
+                for n in pages:
+                    if 1 <= n <= d.page_count:
+                        r = d[n - 1].rect
+                        out[n] = max(r.width, r.height)
+    except Exception:  # noqa: BLE001 - a bad source must not break the sweep
+        return out
+    return out
+
+
+# ----------------------------------------------------------------------- sweep
+
+
+def downscale_document(cfg: Config, conn, doc, *, to_dpi: int | None = None,
+                       dry_run: bool = False, sample_pages: int = 3) -> dict:
+    """Reduce one document's page images to its reading resolution.
+
+    `to_dpi` overrides the configured `reading_dpi` (never above the collection's
+    `render_dpi`). With `dry_run` nothing is written: up to `sample_pages`
+    changed images are re-encoded in memory and the saving is extrapolated over
+    the images that would change.
+
+    Safe to interrupt: each replacement is atomic and the state file is written
+    every hundred pages, so a killed sweep leaves a truthful (if mixed) cache."""
+    doc_id = int(doc["id"])
+    name = doc["filename"]
+    rdir = _render_dir(cfg, doc)
+    if rdir is None or not rdir.is_dir():
+        return {"doc_id": doc_id, "filename": name, "action": "skipped",
+                "reason": "no render folder", "before": 0, "saved": 0}
+    render_dpi, _render_max, _ = render_settings(cfg, doc)
+    read_dpi, read_max, read_quality = reading_settings(cfg, doc)
+    if to_dpi:
+        target_dpi = min(int(render_dpi), int(to_dpi))
+    else:
+        target_dpi = int(read_dpi)
+    if target_dpi <= 0:
+        return {"doc_id": doc_id, "filename": name, "action": "skipped",
+                "reason": "reading reduction disabled", "before": 0, "saved": 0}
+    if target_dpi >= int(render_dpi) and not to_dpi:
+        return {"doc_id": doc_id, "filename": name, "action": "skipped",
+                "reason": "already at the render resolution", "before": 0, "saved": 0}
+
+    state = render_cache.load(rdir)
+    items = _page_images(rdir, db.get_pages(conn, doc_id))
+    if not items:
+        return {"doc_id": doc_id, "filename": name, "action": "skipped",
+                "reason": "no images", "before": 0, "saved": 0}
+    # Page size for images the cache never recorded: measure the source once,
+    # for those pages only.
+    unrecorded = [n for n, _p in items if render_cache.page_entry(state, n) is None]
+    points = _source_points(Path(doc["path"] or ""), unrecorded) if unrecorded else {}
+
+    before = after = changed = skipped = failed = 0
+    ratios: list[float] = []
+    for n, img in items:
+        entry = render_cache.page_entry(state, n)
+        size = img.stat().st_size
+        if entry and entry.get("pt"):
+            pt = float(entry["pt"])
+            cur_px = int(entry.get("px") or 0)
+        else:
+            pt = points.get(n) or 0.0
+            dims = render_cache.image_size(img)
+            cur_px = max(dims) if dims else 0
+        if pt <= 0 or cur_px <= 0:
+            failed += 1
+            continue
+        target_px = render_cache.target_px(pt, target_dpi, read_max)
+        if cur_px <= target_px:
+            skipped += 1
+            continue
+        changed += 1
+        before += size
+        if dry_run:
+            if len(ratios) < max(1, sample_pages):
+                r = render_cache.downscale_image(img, target_px, read_quality, write=False)
+                if r["old_bytes"]:
+                    ratios.append(r["bytes"] / r["old_bytes"])
+        else:
+            r = render_cache.downscale_image(img, target_px, read_quality, write=True)
+            after += r["bytes"]
+            render_cache.note_page(state, n, pt, target_dpi, r["px"])
+            if changed % 100 == 0:
+                state["bytes"] = render_cache.folder_bytes(rdir)
+                render_cache.save(rdir, state)
+
+    if dry_run:
+        ratio = (sum(ratios) / len(ratios)) if ratios else 1.0
+        saved = int(before * (1.0 - ratio))
+        estimated = True
+    else:
+        if changed:
+            state["bytes"] = render_cache.folder_bytes(rdir)
+            render_cache.save(rdir, state)
+        saved = before - after
+        estimated = False
+    return {"doc_id": doc_id, "filename": name, "action": "downscaled" if changed else "skipped",
+            "reason": "" if changed else "already at the reading resolution",
+            "pages": changed, "skipped": skipped, "failed": failed,
+            "before": before, "after": after, "saved": saved, "estimated": estimated,
+            "target_dpi": target_dpi}
+
+
+# ----------------------------------------------------------------------- report
+
+
+def _summarise(cfg: Config, conn, sizes: bool = True) -> dict:
+    """Per-document sizes and states, plus the sweep's candidates.
+
+    `sizes=False` is the cheap pass used by the scan/status HINT: it reads each
+    folder's `.render.json` (303 small files) instead of stat-ing every image,
+    and uses the size recorded there when the cache has one. An untracked
+    folder has no recorded size, so `candidate_bytes_exact` is False and the
+    hint reports a count instead of a fabricated number."""
+    docs = conn.execute(
+        "SELECT id, filename, path, sha256, page_count FROM documents ORDER BY id"
+    ).fetchall()
+    # Resolving a sidecar walks (and validates) the whole pha.yaml chain. Every
+    # document in a collection resolves to the same sidecar unless it has its
+    # own `<stem>.pha.yaml`, so cache per directory for this pass only.
+    sidecars: dict[Path, object] = {}
+    buckets: dict[str, dict] = {}
+    candidates = 0
+    candidate_bytes = 0
+    candidate_exact = True
+    images = 0
+    total_bytes = 0
+    for doc in docs:
+        rdir = _render_dir(cfg, doc)
+        path = Path(doc["path"] or "")
+        own = (not path.is_dir()) and (path.parent / f"{path.stem}.pha.yaml").is_file()
+        if own:
+            sidecar = doc_sidecar(cfg, path)
+        elif path.parent in sidecars:
+            sidecar = sidecars[path.parent]
+        else:
+            sidecar = sidecars[path.parent] = doc_sidecar(cfg, path)
+        render_dpi = int(effective_render(cfg, sidecar)[0])
+        read_dpi = int(effective_reading(cfg, sidecar)[0])
+        reducible = read_dpi > 0 and read_dpi < render_dpi
+        if rdir is None or not rdir.is_dir():
+            bucket = "no images"
+            size = 0
+            n_images = 0
+        else:
+            state = render_cache.load(rdir)
+            if sizes:
+                files = render_cache.image_files(rdir)
+                n_images = len(files)
+                size = sum(p.stat().st_size for p in files)
+            else:
+                n_images = 0
+                size = int(state.get("bytes") or 0)
+            state_name = render_cache.doc_state(
+                state, int(doc["page_count"] or n_images or len(state.get("pages") or {})),
+                read_dpi)
+            if not reducible:
+                bucket = "reduction off"
+            elif state_name == "reading":
+                bucket = "reading copy"
+            elif state_name in ("full", "mixed", "partial"):
+                bucket = "above reading"
+            else:
+                bucket = "untracked"
+        images += n_images
+        total_bytes += size
+        b = buckets.setdefault(bucket, {"docs": 0, "bytes": 0})
+        b["docs"] += 1
+        b["bytes"] += size
+        if reducible and bucket in ("above reading", "untracked"):
+            candidates += 1
+            candidate_bytes += size
+            if bucket == "untracked" or size <= 0:
+                candidate_exact = False
+    return {"buckets": buckets, "documents": len(docs), "images": images,
+            "bytes": total_bytes, "candidates": candidates,
+            "candidate_bytes": candidate_bytes,
+            "candidate_bytes_exact": candidate_exact}
+
+
+def _gib(n: int | float) -> str:
+    return f"{n / 2**30:.1f} GiB"
+
+
+def status_report(cfg: Config, conn) -> str:
+    """The `pha render --status` text."""
+    s = _summarise(cfg, conn)
+    root = cfg.renders if cfg.renders.exists() else cfg.archive_dir
+    free = shutil.disk_usage(root).free
+    lines = [
+        f"render cache: {_gib(s['bytes'])} in {s['images']:,} image(s) — "
+        f"{s['documents']} document(s)",
+    ]
+    order = ["reading copy", "above reading", "untracked", "reduction off", "no images"]
+    labels = {
+        "reading copy": "at the reading resolution",
+        "above reading": "ABOVE the reading resolution",
+        "untracked": "no .render.json (state unknown)",
+        "reduction off": "reduction disabled",
+        "no images": "no page images",
+    }
+    for key in order:
+        b = s["buckets"].get(key)
+        if not b:
+            continue
+        lines.append(f"  {labels[key]:34} {b['docs']:4} doc(s)  {_gib(b['bytes']):>10}")
+    lines.append(f"free disk: {_gib(free)}")
+    if s["candidates"]:
+        est = s["candidate_bytes"] * (1.0 - READING_SIZE_SHARE)
+        lines.append(
+            f"`pha render --downscale --all` would reduce {s['candidates']} document(s) "
+            f"({_gib(s['candidate_bytes'])}); roughly {_gib(est)} freed — run with "
+            f"--dry-run for the exact figure")
+    else:
+        lines.append("every document with a reduction configured is already at its "
+                     "reading resolution")
+    return "\n".join(lines)
+
+
+def space_hint(cfg: Config, conn=None) -> str | None:
+    """The one-line warning printed when disk space is scarce, or None."""
+    low_gb = int(getattr(cfg, "disk_low_gb", 0) or 0)
+    if low_gb <= 0:
+        return None
+    root = cfg.renders if cfg.renders.exists() else cfg.archive_dir
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return None
+    if free >= low_gb * 2**30:
+        return None
+    own = conn is None
+    if own:
+        conn = db.connect(cfg.db_path, readonly=True)
+    try:
+        s = _summarise(cfg, conn, sizes=False)
+    finally:
+        if own:
+            conn.close()
+    if not s["candidates"]:
+        return None
+    if s["candidate_bytes_exact"] and s["candidate_bytes"] > 0:
+        est = s["candidate_bytes"] * (1.0 - READING_SIZE_SHARE)
+        return (f"disk: {_gib(free)} free; {s['candidates']} document(s) still hold "
+                f"full-resolution page images ({_gib(s['candidate_bytes'])}) — "
+                f"`pha render --downscale --all` would free about {_gib(est)}")
+    return (f"disk: {_gib(free)} free; {s['candidates']} document(s) still hold "
+            f"full-resolution page images — `pha render --status` sizes them and "
+            f"`pha render --downscale --all` reduces them to the reading resolution")

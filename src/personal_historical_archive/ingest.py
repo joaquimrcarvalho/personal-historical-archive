@@ -19,6 +19,7 @@ from watchdog.observers import Observer
 from . import db
 from . import locks
 from . import notes as notes_memory
+from . import render_cache
 from .config import Config, Editor, Encoder, Palaeographer
 from . import embed as embed_lib
 from .embed import pack, prefixed
@@ -40,7 +41,7 @@ from .extract import (
 )
 from .model_client import ModelClient, ModelError, ModelStall, PAGE_ENGINES
 from .filters import FilterError, filters_changed, filters_signature, write_stamp
-from .sidecar import Sidecar, effective_render, resolve_sidecar
+from .sidecar import Sidecar, effective_reading, effective_render, resolve_sidecar
 from .structure import (
     StructureError,
     parse_pages,
@@ -723,8 +724,11 @@ def render_document_pages(cfg: Config, conn, doc_id: int, verbose: bool = True) 
     hand-over ships no renders (the worker re-renders to extract) and the return
     leg carries none either, so a document this archive never scanned — handed
     out before its first scan — has no images when its text comes back.
-    Re-rendering here, with the same sidecar settings, is cheaper than
-    transferring the worker's images and keeps the cache local.
+    Re-rendering here is cheaper than transferring the worker's images and keeps
+    the cache local. These images are for looking at, not for a model to read,
+    so they are built at the collection's READING resolution
+    (`render.reading_dpi`); a later scan re-renders the pages it reads at the
+    model resolution.
 
     Never raises: a missing or unreadable source is reported, so a `fetch` that
     has already applied the text is not failed by a render.
@@ -742,16 +746,35 @@ def render_document_pages(cfg: Config, conn, doc_id: int, verbose: bool = True) 
     if expected and have >= expected:
         return {"action": "skipped", "reason": "already rendered",
                 "doc_id": doc_id, "images": have}
-    dpi, max_px, jq = effective_render(cfg, _doc_sidecar(cfg, path))
+    # These images exist to be LOOKED AT (`pha serve`, the view plugin) after the
+    # text has arrived, not to be read by a model — the palaeographer re-renders
+    # the pages it reads at the collection's render_dpi. Build the cheaper
+    # reading copy (see render_cache.py).
+    dpi, max_px, jq = effective_reading(cfg, _doc_sidecar(cfg, path))
+    meta: list[dict] = []
     try:
         if path.is_dir():
+            page_no = 0
             for img in sorted(path.iterdir()):
                 if img.is_file() and not img.name.startswith(".") and is_supported(img.name):
-                    render_document(img, rdir, dpi, max_px, jq, prefix=img.stem)
+                    page_no += 1
+                    before = len(meta)
+                    render_document(img, rdir, dpi, max_px, jq, prefix=img.stem, meta=meta)
+                    # a single image is one page: number it by its order
+                    for m in meta[before:]:
+                        m["page"] = page_no
         else:
-            render_document(path, rdir, dpi, max_px, jq)
+            render_document(path, rdir, dpi, max_px, jq, meta=meta)
     except Exception as e:  # noqa: BLE001 - a render must never fail the caller
         return {"action": "error", "doc_id": doc_id, "error": str(e)}
+    if meta:
+        state = render_cache.load(rdir)
+        for m in meta:
+            render_cache.note_page(state, m["page"], m["pt"], m["dpi"], m["px"])
+        # The size is recorded so `pha status` can size the cache without
+        # stat-ing every image (render_maintenance._summarise).
+        state["bytes"] = render_cache.folder_bytes(rdir)
+        render_cache.save(rdir, state)
     n = _render_image_count(rdir)
     if verbose:
         print(f"  rendered {n} page image(s) for #{doc_id} ({doc['filename']})", flush=True)
@@ -1233,44 +1256,50 @@ def ingest_file(
     write_document_pages(cfg, conn, doc_id)  # visible output even while processing
 
     render_dpi, max_image_px, jpeg_quality = effective_render(cfg, sidecar)
+    # The always-local reading copy (what `pha serve` and the PHA view plugin
+    # show). Pages this pass does NOT read are never rendered above it.
+    read_dpi, read_max_px, read_quality = effective_reading(cfg, sidecar)
     selection = sorted(pages) if pages is not None else None
-    try:
-        source_names: list[str | None] = []
-        if path.is_dir():
-            images = [f for f in sorted(path.iterdir())
-                      if f.is_file() and is_supported(f.name) and not f.name.startswith(".")]
-            total = len(images)
-            chosen = selection if selection is not None else list(range(1, total + 1))
-            renders = []
-            page_numbers: list[int] = []
-            for n in chosen:
-                img = images[n - 1]
-                out = render_document(img, cfg.renders / sha, render_dpi,
-                                      max_image_px, jpeg_quality, prefix=img.stem)
-                # a single image renders to one page: map each render to the
-                # source image stem (e.g. 505V) for file naming.
-                renders += out
-                source_names += [img.stem] * len(out)
-                page_numbers += [n] * len(out)
-        else:
-            total = page_count(path)
-            rendered = render_document(path, cfg.renders / sha, render_dpi, max_image_px,
-                                       jpeg_quality,
-                                       pages=set(selection) if selection is not None else None)
-            # render_document keeps the ABSOLUTE page index in the file name
-            # (p001.jpg), so a partial render still maps back to its page.
-            rendered = sorted(rendered, key=lambda p: int(p.stem[1:]))
-            renders = rendered
-            page_numbers = [int(p.stem[1:]) for p in rendered]
-            source_names = [None] * len(rendered)
-    except Exception as e:
-        db.set_document_status(conn, doc_id, "error", error=f"render failed: {e}")
-        conn.commit()
-        return {"action": "error", "filename": path.name, "error": f"render failed: {e}"}
-    db.update_document(conn, doc_id, page_count=total)
+    rdir = cfg.renders / sha
+    state = render_cache.load(rdir)
 
-    page_errors: list[tuple[int, str]] = []
-    consecutive_failures = 0
+    # ---- the document's pages and the image file each one maps to ----------
+    if path.is_dir():
+        images = [f for f in sorted(path.iterdir())
+                  if f.is_file() and is_supported(f.name) and not f.name.startswith(".")]
+        total = len(images)
+        chosen = selection if selection is not None else list(range(1, total + 1))
+
+        def _render_name(n: int) -> str:
+            return f"{images[n - 1].stem}.jpg"
+
+        def _render_pages(nums, dpi, max_px, quality, meta) -> None:
+            for n in nums:
+                start = len(meta) if meta is not None else 0
+                render_document(images[n - 1], rdir, dpi, max_px, quality,
+                                prefix=images[n - 1].stem, meta=meta)
+                if meta is not None:
+                    # One image renders to one page: its page number is the
+                    # document's, not render_document's always-1.
+                    for m in meta[start:]:
+                        m["page"] = n
+    else:
+        total = page_count(path)
+        chosen = selection if selection is not None else list(range(1, total + 1))
+
+        def _render_name(n: int) -> str:
+            return f"p{n:03d}.jpg"
+
+        def _render_pages(nums, dpi, max_px, quality, meta) -> None:
+            if nums:
+                # render_document keeps the ABSOLUTE page index in the file
+                # name (p001.jpg), so a partial render maps back to its page.
+                render_document(path, rdir, dpi, max_px, quality,
+                                pages=set(nums), meta=meta)
+
+    def _image(n: int) -> Path:
+        return rdir / _render_name(n)
+
     # The filter chain this scan would apply, as a signature. A page whose
     # stored signature differs was produced by a different chain (an edited
     # filter, changed params, or a filter added/removed) and is re-extracted
@@ -1278,36 +1307,88 @@ def ingest_file(
     # rule the prompt/model files follow.
     acceptable_filters = _acceptable_filters_signature(
         cfg, sidecar.palaeographer.post if sidecar.palaeographer is not None else [])
-    page_errors: list[tuple[int, str]] = []
-    stalled: list[int] = []  # pages abandoned for THIS pass by a model stall
-    kept_pinned: list[int] = []      # bulk pass: pages a targeted re-read pinned
+
+    # ---- what this pass will actually read, decided BEFORE rendering -------
+    # A page that is done, pinned or human-reviewed needs no model-resolution
+    # image: rendering it would cost disk and time for nothing (it used to be
+    # re-rendered on every rescan).
+    to_read: list[dict] = []
+    kept_pinned: list[int] = []       # bulk pass: pages a targeted re-read pinned
     refused_reviewed: list[int] = []  # explicit --page naming a human-corrected page
-    details: list[dict] = []          # per-page before -> after, for the report
-    for idx, (img, i) in enumerate(zip(renders, page_numbers)):
-        src_name = source_names[idx] if idx < len(source_names) else None
-        page_id = db.add_page(conn, doc_id, i, source_name=src_name)
+    for n in chosen:
+        src_name = images[n - 1].stem if path.is_dir() else None
+        page_id = db.add_page(conn, doc_id, n, source_name=src_name)
         page = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if page["reviewed_at"]:
             # A human corrected this page. An explicit --page is REFUSED (and
             # named) rather than silently ignored; a bulk pass just leaves it.
             if pages is not None:
-                refused_reviewed.append(i)
+                refused_reviewed.append(n)
                 if verbose:
-                    print(f"  page {i}/{total}: human-reviewed — not re-read; run "
-                          f"`pha review --unset --doc {doc_id} --page {i}` to release it",
+                    print(f"  page {n}/{total}: human-reviewed — not re-read; run "
+                          f"`pha review --unset --doc {doc_id} --page {n}` to release it",
                           flush=True)
             continue  # a human corrected this page; never re-extract over it
         if pages is None and page["pinned_at"]:
             # A deliberate re-read of this page with another model: a bulk pass
             # (or --reprocess, or a changed collection config) must not discard
             # it. `--page N` re-reads it on purpose; `--unpin` releases it.
-            kept_pinned.append(i)
+            kept_pinned.append(n)
             continue
         if page["status"] == "done" and not force:
             if not filters_changed(page["filters"], acceptable_filters):
                 continue  # resume: keep already-extracted pages
             if verbose:
-                print(f"  page {i}/{total}: filters changed, re-extracting ...", flush=True)
+                print(f"  page {n}/{total}: filters changed, re-extracting ...", flush=True)
+        to_read.append({"page": n, "page_id": page_id, "row": page,
+                        "source_name": src_name})
+
+    # ---- render only what is needed ---------------------------------------
+    # (a) pages about to be read, at the collection's MODEL resolution — but
+    #     only when the cached image is missing or below it. A 100-dpi reading
+    #     copy is therefore never fed to a palaeographer, while a page already
+    #     at the configured resolution is reused instead of re-rendered;
+    # (b) images missing for pages this pass will NOT read: a reading copy, so
+    #     the viewer keeps working after a hand-over without model-resolution
+    #     storage.
+    to_read_pages = {item["page"] for item in to_read}
+    render_meta: list[dict] = []
+    try:
+        need_full = [n for n in sorted(to_read_pages)
+                     if render_cache.needs_render(state, n, _image(n),
+                                                  render_dpi, max_image_px)]
+        need_read = [n for n in chosen if n not in to_read_pages
+                     and not _image(n).is_file()]
+        _render_pages(need_full, render_dpi, max_image_px, jpeg_quality, render_meta)
+        if need_read:
+            if read_dpi > 0:
+                _render_pages(need_read, read_dpi, read_max_px, read_quality, render_meta)
+            else:  # reduction disabled for this collection
+                _render_pages(need_read, render_dpi, max_image_px, jpeg_quality, render_meta)
+    except Exception as e:
+        db.set_document_status(conn, doc_id, "error", error=f"render failed: {e}")
+        conn.commit()
+        return {"action": "error", "filename": path.name, "error": f"render failed: {e}"}
+    if render_meta:
+        # Record what the images now are, so the next pass can tell a reading
+        # copy from a model-resolution page (and the sweep knows the physical
+        # page size without opening the source).
+        for m in render_meta:
+            render_cache.note_page(state, m["page"], m["pt"], m["dpi"], m["px"])
+        state["bytes"] = render_cache.folder_bytes(rdir)
+        render_cache.save(rdir, state)
+    db.update_document(conn, doc_id, page_count=total)
+
+    page_errors: list[tuple[int, str]] = []
+    consecutive_failures = 0
+    stalled: list[int] = []  # pages abandoned for THIS pass by a model stall
+    details: list[dict] = []  # per-page before -> after, for the report
+    for idx, item in enumerate(to_read):
+        i = item["page"]
+        page_id = item["page_id"]
+        page = item["row"]
+        src_name = item["source_name"]
+        img = _image(i)
         prompt_txt = build_page_prompt(prompt, path.name, i, total)
         if verbose:
             print(f"  page {i}/{total}: extracting ...", flush=True)

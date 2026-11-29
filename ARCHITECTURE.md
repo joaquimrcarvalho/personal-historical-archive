@@ -45,7 +45,7 @@ Everything the archive owns lives under it:
 | `notes/` | Obsidian-compatible research notes generated from archive queries |
 | `skills/` | the pha-specific agent skills, seeded and stamped by pha; untouched files are refreshed on update, edited ones are kept and reported |
 | `library/` | the served, versioned page files (human review surface) |
-| `renders/` | rendered page images (a derived cache) |
+| `renders/` | rendered page images — the always-local reading copy (a derived cache) |
 | `archive.db` | generated index |
 | `pha-location.md`, `.pha/` | machine-local: WHERE the `pha` tool is on THIS machine — written on every run, gitignored, never archive content (see `MULTI_COMPUTER.md` §E) |
 
@@ -132,7 +132,9 @@ config.
    file states a capability, the rules file states what this pass needs; omit to
    inherit).
 3. **`pha.yaml` sidecars** that pair each stage's `rules` with its `model`
-   (BOTH required per stage), plus per-collection `render` settings.
+   (BOTH required per stage), plus per-collection `render` settings
+   (`render_dpi`, `max_image_px`, `jpeg_quality`, and `reading_dpi` — the
+   resolution of the always-local reading copy, §3).
 
 To add one: duplicate `_sample.md`, rename, edit, save. The file stem is the id.
 Legacy files that still inline their interface keep working (treated as an
@@ -252,6 +254,44 @@ releases the pin. That is the repair for a document the bulk detection missed,
 without re-encoding the volume.
 
 The top-level `encoders/` dir holds only the sample template.
+
+### The render cache is a reading copy
+
+`renders/<sha>/` holds one JPEG per page. It exists so a human can look at the
+original (`pha serve`, the PHA view plugin, `pha_open`, `pha_page
+include_image`); the palaeographer does not read that cache — a scan re-renders
+the pages it is about to read at the collection's `render_dpi`. That separation
+is what lets the cache be much smaller than the model input:
+
+- **`render_dpi`** (sidecar `render.render_dpi`, default `extraction.render_dpi`)
+  is the model resolution. A scan renders a page at it when the page is missing
+  or below what those settings would produce, and reuses the cached image
+  otherwise — so a rescan no longer re-renders pages it skips, and a page
+  already at the configured resolution is not rendered twice.
+- **`reading_dpi`** (sidecar `render.reading_dpi` / `extraction.reading_dpi`,
+  default **100**) is the reading resolution. `min(render_dpi, reading_dpi)` —
+  a collection rendered at 72 dpi is never enlarged. `0`/`null` disables the
+  reduction.
+- **`.render.json`** in each render folder records what the images are, per
+  page: the page's long edge in POINTS (its physical size), the dpi asked for
+  and the pixel long edge produced. Points make the target exact when
+  `max_image_px` capped the render — pixels alone cannot tell a capped A4 from a
+  small page. A folder without it is *untracked*; a scan treats those images as
+  possibly under-resolved, and the sweep measures the source once.
+- **`pha render --downscale`** reduces the cache to the reading resolution by
+  re-encoding the cached JPEG — no source PDF is opened for a folder with
+  `.render.json`, which matters when sources are dataless on iCloud; a folder
+  without it is measured from the source once (that first sweep opens each
+  PDF/page image to read its size, so run it per collection where the sources
+  are available). `--status` reports the cache by resolution and the free
+  disk; `--dry-run` samples a few pages per document to estimate the saving.
+  `pha scan`/`pha status` offer it once free space < `extraction.disk_low_gb`
+  (default 10 GiB).
+- The scan boundary is enforced in `ingest.ingest_file`: a page in this pass's
+  read list is rendered at model resolution whenever its recorded pixels are
+  below the target; every other page is only ever given a reading copy, and
+  only when its image is missing. `pha_page(include_image=True)` therefore
+  returns the reading copy once a document has been swept.
 
 ### The null editor
 

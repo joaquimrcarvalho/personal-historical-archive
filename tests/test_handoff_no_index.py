@@ -117,7 +117,7 @@ def test_import_into_the_owning_archive_keeps_its_out_lease(tmp_path):
 def _stub_pass(monkeypatch, calls: dict):
     monkeypatch.setattr(ingest, "page_count", lambda p: 2)
 
-    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         wanted = sorted(pages) if pages is not None else [1, 2]
         out = []

@@ -69,7 +69,7 @@ def _stub(monkeypatch, *, text="better reading", total: int = PAGES):
     calls: dict = {"render": [], "transcribe": [], "edit": [], "index": []}
     monkeypatch.setattr(ingest, "page_count", lambda p: total)
 
-    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         wanted = sorted(pages) if pages is not None else list(range(1, total + 1))
         out = []
@@ -523,7 +523,7 @@ def test_test_page_selects_exactly_that_page(tmp_path, monkeypatch):
     import personal_historical_archive.testrun as tr
     monkeypatch.setattr(tr, "page_count", lambda p: PAGES)
 
-    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         out = []
         for n in sorted(pages or []):

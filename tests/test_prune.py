@@ -417,7 +417,7 @@ def test_ingest_content_change_removes_old_render_dir(tmp_path, monkeypatch):
     # avoid the real model, renderer, editor, and embed server
     monkeypatch.setattr("personal_historical_archive.ingest.page_count", lambda path: 1)
 
-    def _fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None):
+    def _fake_render(path, out_dir, dpi, max_px, q, prefix=None, pages=None, meta=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "p001.jpg").write_bytes(b"jpeg")
         return [out_dir / "p001.jpg"]

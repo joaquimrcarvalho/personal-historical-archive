@@ -171,8 +171,14 @@ editor:                     # or `editor: null` for no editor
 encoders:
   - rules: table
     model: minimax-m2-5
-render: {max_image_px: 3000, jpeg_quality: 88}
+render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 100}
 ```
+
+`render.reading_dpi` (default 100) is the resolution the page images are
+reduced to once they no longer have to be read by a model — the always-local
+reading copy shown by `pha serve` and the PHA view plugin. A scan re-renders the
+pages it reads at `render_dpi`; `pha render --status` sizes the cache and
+`pha render --downscale --all` reduces it (see `OPERATING.md` §4).
 
 Model interfaces live in `models/<id>.md`; prompts/rules live in
 `palaeographers/`, `editors/`, `encoders/` and carry **no** model. To add one:

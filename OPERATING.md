@@ -200,7 +200,7 @@ encoders:
     model: minimax-m2-5
   - rules: biographies
     model: minimax-m2-5
-render: {max_image_px: 3000, jpeg_quality: 88}
+render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 100}
 ```
 
 The legacy plain-text selection files (`palaeographer`, `editor`) still work as a
@@ -255,8 +255,23 @@ what to do about them.
   with no progress for 30 min (`no progress for 4h17m — stalled?`,
   `PHA_STALL_WARN_S` overrides). Report:
   `enhancements/pha-request-stall-timeout-bug-report.md`.
-- **Render cache is pruned automatically.** Rendered page images live in
-  `renders/<content-sha>/`. A superseded or removed document's folder is deleted
+- **The render cache is a reading copy — and it is pruned automatically.**
+  Rendered page images live in `renders/<content-sha>/` and serve the reader
+  (`pha serve`, the view plugin), not the palaeographer: a scan re-renders the
+  pages it reads at the collection's `render_dpi`, so the cache can be reduced
+  to `reading_dpi` (default 100; `0`/`null` disables the reduction). Check with
+  `pha render --status`, then reduce with `pha render --downscale --all`
+  (`--dry-run` first: it samples pages per document and prints the exact-ish
+  saving; `--doc N` / `--path P` scope it). The sweep re-encodes the cached
+  JPEGs; for a folder that carries `.render.json` it never opens a source PDF,
+  so it is safe when the sources are on iCloud. A folder written before this
+  bookkeeping existed has no `.render.json`, and the FIRST sweep reads each
+  source PDF/page image once to get the page size — if the sources are
+  cloud-evicted, run that sweep per collection while they are available. A page
+  the sweep reduces is re-rendered at model resolution before the next read.
+  When free disk is below `extraction.disk_low_gb` (default 10 GiB), `pha scan`
+  and `pha status` print the suggestion.
+  A superseded or removed document's folder is deleted
   when a changed file is re-scanned, on `pha rm`, and on `pha bundle --move` —
   but only once no live document still shares that content hash. Sweep any
   leftovers with `pha prune [--dry-run]` (a content-cache GC; it never touches
