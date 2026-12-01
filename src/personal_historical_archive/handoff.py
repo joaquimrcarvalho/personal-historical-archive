@@ -52,9 +52,9 @@ from .bundle import (
 from . import locks
 from .config import Config
 from .extract import page_count
-from .ingest import (_configured_filters_signature, _raw_sha, index_document,
-                     is_supported, render_document_pages, sha256_of, sha256_of_dir,
-                     write_document_pages, write_edited_pages)
+from .ingest import (_configured_filters_signature, _raw_sha, _resolve_library_dir,
+                     index_document, is_supported, render_document_pages, sha256_of,
+                     sha256_of_dir, write_document_pages, write_edited_pages)
 from .sidecar import resolve_sidecar, resolve_stages
 
 HANDOFF_FORMAT = "pha-handoff"
@@ -352,8 +352,44 @@ def _register_document(cfg: Config, conn, unit: Path, sha: str | None = None) ->
     return doc_id
 
 
+def _configured_pair(cfg: Config, path: Path) -> dict:
+    """The stages a `pha.yaml` sidecar selects for this document, if it selects any.
+
+    Only a SIDECAR counts: with none, `resolve_stages` falls back to the legacy
+    selection files (or the archive default), and the document row is the better
+    record of what actually produced the text. A resolution failure is an
+    annotation problem, never fatal.
+    """
+    try:
+        if path.is_dir():
+            stages = resolve_stages(cfg, path, stem=None)
+        else:
+            stages = resolve_stages(cfg, path.parent, stem=path.stem)
+    except Exception:  # noqa: BLE001 - annotation only
+        return {}
+    sc = stages.get("sidecar")
+    out: dict = {}
+    pal = stages.get("palaeographer") or {}
+    if sc is not None and sc.palaeographer:
+        out["stage_palaeographer"] = pal.get("id")
+        out["stage_palaeographer_model"] = pal.get("model_ref") or None
+    ed = stages.get("editor") or {}
+    if sc is not None and sc.editor_set and ed.get("id"):
+        out["stage_editor"] = ed.get("id")
+        out["stage_editor_model"] = ed.get("model_ref") or None
+    return out
+
+
 def _annotation(cfg: Config, conn, path: Path, rel: str, sha: str) -> dict:
-    """The per-document hand-off record: identity + config + resume point."""
+    """The per-document hand-off record: identity + config + resume point.
+
+    `palaeographer`/`editor` are the ROW's pair — the reader that produced the
+    text this payload carries, which is what the worker's own row should start
+    from. `stage_*` is the pair the shipped `pha.yaml` selects, i.e. what the
+    worker will actually run; the two legitimately differ when the sidecar was
+    changed after the reading (issue #5), and both are recorded rather than one
+    silently standing in for the other.
+    """
     doc = db.get_document_by_path(conn, str(path))
     done = []
     if doc is not None:
@@ -374,6 +410,7 @@ def _annotation(cfg: Config, conn, path: Path, rel: str, sha: str) -> dict:
         "editor": doc["editor"] if doc is not None else None,
         "config_signature": _config_signature(cfg, path, doc),
         "pages_done": done,
+        **_configured_pair(cfg, path),
     }
 
 
@@ -495,6 +532,28 @@ def export_handoff(
                 docs.append(_annotation(cfg, conn, unit, rel, sha))
         if not docs:
             raise HandoffError("no documents found for the given targets")
+
+        # A sidecar that was changed after the reading does not re-read anything:
+        # the row still names the old reader. That is a normal state, but handing
+        # such a document out means the worker does the re-read — say so, because
+        # the returned reading will be recorded under the sidecar's reader
+        # (issue #5). Silence here is what made the mismatch invisible.
+        for d in docs:
+            changes = []
+            side_pal = d.get("stage_palaeographer")
+            if side_pal and d.get("palaeographer") and side_pal != d["palaeographer"]:
+                changes.append(f"palaeographer {d['palaeographer']!r} -> {side_pal!r}")
+            side_ed = d.get("stage_editor")
+            if side_ed and d.get("editor") and side_ed != d["editor"]:
+                changes.append(f"editor {d['editor']!r} -> {side_ed!r}")
+            if changes:
+                print(
+                    f"  ! {d['relpath']}: its text was produced under a different "
+                    f"config ({'; '.join(changes)}); the worker will process it with "
+                    f"the sidecar's stages and `pha handoff fetch` will record that "
+                    f"pair as the producer",
+                    file=sys.stderr,
+                )
 
         clash = [d for d in docs if d["sha256"] in already]
         if clash:
@@ -808,12 +867,20 @@ def _worker_document(conn, sha: str):
     ).fetchone()
 
 
-def _page_payload(conn, page_row) -> dict:
-    """One page's text + provenance, as the archive machine will apply it."""
+def _page_payload(conn, page_row, doc) -> dict:
+    """One page's text + provenance, as the archive machine will apply it.
+
+    Provenance travels PER PAGE (issue #5). A page carries its own pair only when
+    it was re-read on its own (`pha scan --page N`), so the page row is the truth
+    when set; otherwise the worker's document row names the reader that produced
+    the text. Without this the owner could only guess, and it guessed wrong: the
+    merged text kept the OLD reader's identity in the library and the DB.
+    """
     pid = int(page_row["id"])
     edits = [
         {
             "editor": r["editor"],
+            "editor_model": db.row_get(r, "editor_model"),
             "text": r["text"],
             "raw_sha": r["raw_sha"],
             "filters": r["filters"],
@@ -821,11 +888,16 @@ def _page_payload(conn, page_row) -> dict:
             "reviewed_at": r["reviewed_at"],
         }
         for r in conn.execute(
-            "SELECT editor, text, raw_sha, filters, status, reviewed_at "
+            "SELECT editor, text, raw_sha, filters, status, reviewed_at, editor_model "
             "FROM page_edits WHERE page_id = ? ORDER BY editor",
             (pid,),
         )
     ]
+    page_pal = db.row_get(page_row, "palaeographer")
+    if page_pal:
+        pal, pal_model = page_pal, db.row_get(page_row, "palaeographer_model")
+    else:
+        pal, pal_model = doc["palaeographer"], doc["palaeographer_model"]
     return {
         "page_no": int(page_row["page_no"]),
         "source_name": page_row["source_name"],
@@ -833,6 +905,8 @@ def _page_payload(conn, page_row) -> dict:
         "raw_text": page_row["raw_text"],
         "filters": page_row["filters"],
         "reviewed_at": page_row["reviewed_at"],
+        "palaeographer": pal,
+        "palaeographer_model": pal_model,
         "edits": edits,
     }
 
@@ -935,7 +1009,7 @@ def build_result(
                 missing.append(str(d.get("relpath") or sha[:12]))
                 continue
             pages = [
-                _page_payload(conn, p)
+                _page_payload(conn, p, doc)
                 for p in conn.execute(
                     "SELECT * FROM pages WHERE document_id = ? ORDER BY page_no",
                     (int(doc["id"]),),
@@ -1103,6 +1177,13 @@ def _decide_merge(conn, local, wp: dict) -> tuple[str, dict | None]:
     w_reviewed = wp.get("reviewed_at")
     l_reviewed = local["reviewed_at"]
     l_text = (local["raw_text"] or "").strip()
+    # Who produced this page, as the worker recorded it. Absent in a payload from
+    # an older pha: leave the page's provenance alone rather than writing NULL.
+    w_pal = wp.get("palaeographer") or None
+    provenance = {
+        "palaeographer": w_pal,
+        "palaeographer_model": (wp.get("palaeographer_model") or None) if w_pal else None,
+    }
 
     if l_reviewed and w_reviewed:
         # two human readings: identical is agreement, different is a conflict
@@ -1131,7 +1212,7 @@ def _decide_merge(conn, local, wp: dict) -> tuple[str, dict | None]:
             # IS `done` (db.py) — so the document can reach `done` at all, and
             # so a blank page is not a permanent hole in the page count.
             return BLANK, {"raw_text": "", "filters": wp.get("filters"),
-                           "reviewed_at": None, "edits": []}
+                           "reviewed_at": None, "edits": [], **provenance}
         # never read here or there: say so, and leave it as the unfinished work
         # it is (the caller reports it, so the operator is not left guessing)
         return UNREAD, None
@@ -1154,11 +1235,12 @@ def _decide_merge(conn, local, wp: dict) -> tuple[str, dict | None]:
             continue
         edits.append((TOOK_WORKER, {
             "editor": editor, "text": text, "filters": we.get("filters"),
+            "editor_model": we.get("editor_model"),
             "reviewed_at": we.get("reviewed_at"),
         }))
     return TOOK_WORKER, {
         "raw_text": w_text, "filters": wp.get("filters"),
-        "reviewed_at": w_reviewed, "edits": edits,
+        "reviewed_at": w_reviewed, "edits": edits, **provenance,
     }
 
 
@@ -1170,9 +1252,14 @@ def _tally_decisions(decided: list[tuple[str, dict | None]], counts: dict) -> No
             counts[e_outcome] += 1
 
 
-def _merge_page(conn, doc_id: int, wp: dict, counts: dict,
+def _merge_page(conn, doc_id: int, wp: dict, counts: dict, page_counts: dict,
                 verbose: bool) -> int | None:
     """Apply one worker page onto the local document (R5/R6, and §3.5).
+
+    `counts` accumulates every outcome (pages and edits) for the run's summary;
+    `page_counts` is PAGE outcomes only, which is what decides whether the whole
+    reading came back (see `_adoption_fields`) — an edit kept from a human must
+    not be confused with a page kept from a human.
 
     Returns the page number when the merge was a CONFLICT (both sides hold a
     human reading), so the caller can name it — a bare count is not enough to
@@ -1191,12 +1278,25 @@ def _merge_page(conn, doc_id: int, wp: dict, counts: dict,
         local = conn.execute("SELECT * FROM pages WHERE id = ?", (local_id,)).fetchone()
 
     outcome, detail = _decide_merge(conn, local, wp)
-    _tally_decisions([(outcome, detail)], counts)
+    counts[outcome] += 1
+    page_counts[outcome] += 1
+    for e_outcome, _ in (detail or {}).get("edits") or []:
+        counts[e_outcome] += 1
     if outcome not in (TOOK_WORKER, BLANK) or detail is None:
         return pno if outcome == CONFLICT else None
 
     lid = int(local["id"])
     db.set_page_result(conn, lid, raw_text=detail["raw_text"], filters=detail["filters"])
+    if detail.get("palaeographer"):
+        # WHICH reader produced this page (issue #5). The document row also gets
+        # the worker's pair when the whole reading came back; this is what keeps a
+        # mixed or page-level re-read honest, and it protects the front matter from
+        # naming the document's old reader.
+        db.set_page_provenance(
+            conn, lid,
+            palaeographer=detail["palaeographer"],
+            model=detail.get("palaeographer_model"),
+        )
     if detail["reviewed_at"]:
         # a human corrected this on the worker: carry it back as reviewed,
         # with THEIR timestamp
@@ -1208,7 +1308,8 @@ def _merge_page(conn, doc_id: int, wp: dict, counts: dict,
             continue
         db.set_page_edit(conn, lid, e_detail["editor"], text=e_detail["text"],
                          raw_sha=_raw_sha(detail["raw_text"]),
-                         filters=e_detail["filters"])
+                         filters=e_detail["filters"],
+                         editor_model=e_detail.get("editor_model"))
         if e_detail["reviewed_at"]:
             conn.execute(
                 "UPDATE page_edits SET reviewed_at = ? WHERE page_id = ? AND editor = ?",
@@ -1273,6 +1374,68 @@ def _apply_records(conn, doc, result_doc: dict, counts: dict) -> None:
         counts["records"] += len(rows)
 
 
+def _adoption_fields(result_doc: dict, page_counts: dict,
+                     edits_skipped: int) -> dict:
+    """The document-level provenance to record when the WHOLE reading came back.
+
+    The returned text belongs to the worker's reader, not to whatever this
+    archive recorded before the loan (issue #5). Adopting the pair is what makes
+    `write_document_pages` put the reading in the right variant folder (leaving
+    the previous folder on disk), and what stops the next bulk scan from seeing
+    row != sidecar and re-reading every page.
+
+    Anything kept here — a human page, a conflict, a page the worker never read —
+    makes this a MIXED document: the row must not claim the worker's pair, and
+    per-page provenance carries the pages that came back. The EDITOR pair is
+    adopted only when the worker actually returned edits (a worker that ran no
+    edit pass still carries the owner's editor on its row, with no model): taking
+    it then would rename the variant folder of edits the worker never produced,
+    splitting one logical edit into two folders. A skipped EDIT keeps the local
+    pair for the same reason.
+    """
+    pal = result_doc.get("palaeographer")
+    if not pal:
+        return {}  # no reader in the payload: behave exactly as before
+    if result_doc.get("status") != "done":
+        # An unfinished worker run (a scan that failed or stalled after updating
+        # its row) can carry the OLD text under the NEW pair: adopting it would
+        # relabel a reading nobody made. Only a finished document is a statement
+        # about all of its pages.
+        return {}
+    if page_counts[KEPT_LOCAL] or page_counts[CONFLICT] or page_counts[UNREAD]:
+        return {}
+    fields = {
+        "palaeographer": pal,
+        "palaeographer_model": result_doc.get("palaeographer_model"),
+    }
+    has_edits = any((wp.get("edits") or []) for wp in result_doc.get("pages") or [])
+    editor = result_doc.get("editor")
+    if editor and has_edits and not edits_skipped:
+        fields["editor"] = editor
+        fields["editor_model"] = result_doc.get("editor_model")
+    return fields
+
+
+def _pair(doc) -> tuple:
+    """`(palaeographer, palaeographer_model)`, for before/after comparisons."""
+    return (_doc_get(doc, "palaeographer"), _doc_get(doc, "palaeographer_model"))
+
+
+def _doc_get(doc, key: str):
+    try:
+        return doc[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def _variant_dir(cfg: Config, doc) -> Path:
+    """The library variant folder the CURRENT row names (`transcription-…`)."""
+    pal = _doc_get(doc, "palaeographer") or "default"
+    model = _doc_get(doc, "palaeographer_model") or None
+    return _resolve_library_dir(cfg, doc) / (
+        f"transcription-{pal}" + (f"@{model}" if model else ""))
+
+
 def apply_result(
     cfg: Config, result_dir: Path, verbose: bool = True, dry_run: bool = False,
     index: bool = False, wait_s: float = 0.0,
@@ -1284,6 +1447,15 @@ def apply_result(
     wins; a worker's human correction is carried back as reviewed; two human
     readings are a conflict). Then the library files are regenerated from the
     DB and the lease is cleared.
+
+    **The reading is recorded under the reader that produced it.** Each page's
+    palaeographer/model (and each edit's editor/model) is written from the
+    payload; when the WHOLE document came back — nothing kept locally, nothing
+    conflicting, nothing unread — the document row adopts the worker's pair
+    before the library files are written, so the new text lands in its own
+    `transcription-<reader>@<model>/` folder and the previous reading stays on
+    disk, and the next bulk scan sees row = sidecar and reports `unchanged`
+    instead of re-reading every page (issue #5).
 
     **Applying does NOT embed by default** (gap G3). Merging rows, regenerating
     the library files and rebuilding missing renders touch no model, so the only
@@ -1358,13 +1530,11 @@ def apply_result(
                 local = db.get_document(conn, doc_id)
             doc_id = int(local["id"])
 
-            # R9: note it when the worker produced under a different config.
-            # Read-only, so the dry run reports it too.
-            if rd.get("config_signature"):
-                cur = _config_signature(cfg, cfg.dropbox / rel, local)
-                if cur and cur != rd["config_signature"]:
-                    stale.append(rel)
-
+            # PAGE outcomes for this document decide whether the WHOLE reading
+            # came back; `counts` (pages + edits) still drives the summary.
+            page_counts = {KEPT_LOCAL: 0, TOOK_WORKER: 0, CONFLICT: 0,
+                           BLANK: 0, UNREAD: 0}
+            skipped_before = counts[SKIPPED]
             if dry_run:
                 # the same decisions the real apply makes, minus every write
                 decided: list[tuple[str, dict | None]] = []
@@ -1383,16 +1553,50 @@ def apply_result(
                     if outcome == CONFLICT:
                         conflicts.append({"relpath": rel, "page": pno})
                 _tally_decisions(decided, counts)
+                for outcome, _detail in decided:
+                    page_counts[outcome] += 1
                 counts["records"] += _decide_records(conn, doc_id, rd)
-                applied.append({"relpath": rel, "id": doc_id,
-                                "pages": len(rd.get("pages") or [])})
-                continue
+            else:
+                for wp in rd.get("pages") or []:
+                    conflicted = _merge_page(conn, doc_id, wp, counts, page_counts,
+                                             verbose)
+                    if conflicted is not None:
+                        conflicts.append({"relpath": rel, "page": conflicted})
+                _apply_records(conn, local, rd, counts)
 
-            for wp in rd.get("pages") or []:
-                conflicted = _merge_page(conn, doc_id, wp, counts, verbose)
-                if conflicted is not None:
-                    conflicts.append({"relpath": rel, "page": conflicted})
-            _apply_records(conn, local, rd, counts)
+            # Issue #5: record the reader that ACTUALLY produced the returned
+            # text, before the library files are written from the row. Only when
+            # nothing here was kept — a mixed document keeps its row and lets
+            # per-page provenance name the pages that came back.
+            adopted = _adoption_fields(rd, page_counts,
+                                       counts[SKIPPED] - skipped_before)
+            provenance_changed = bool(adopted) and _pair(local) != _pair(adopted)
+            previous = None
+            if adopted and not dry_run:
+                old_variant = _variant_dir(cfg, local) if provenance_changed else None
+                if old_variant is not None and old_variant.is_dir():
+                    previous = old_variant.relative_to(cfg.library).as_posix()
+                db.update_document(conn, doc_id, **adopted)
+                local = db.get_document(conn, doc_id)
+
+            # R9: is the reading stale under MY current config? Compared AFTER the
+            # provenance is recorded, so a correct apply is not called stale (the
+            # row would otherwise still name the previous reader). A sidecar that
+            # changed during the loan still differs, and is still reported.
+            if rd.get("config_signature"):
+                sig_doc = local
+                if adopted and dry_run:
+                    sig_doc = dict(local)
+                    sig_doc.update(adopted)
+                cur = _config_signature(cfg, cfg.dropbox / rel, sig_doc)
+                if cur and cur != rd["config_signature"]:
+                    stale.append(rel)
+
+            if dry_run:
+                applied.append({"relpath": rel, "id": doc_id,
+                                "pages": len(rd.get("pages") or []),
+                                "would_record": adopted or None})
+                continue
 
             expected = int(rd.get("page_count") or 0)
             if expected:
@@ -1418,8 +1622,15 @@ def apply_result(
             db.set_document_status(conn, doc_id, doc_status)
             conn.commit()
             write_document_pages(cfg, conn, doc_id)
-            for row in _all_editors(conn, doc_id):
-                write_edited_pages(cfg, conn, doc_id, row["editor"], model=None)
+            doc_after = db.get_document(conn, doc_id)
+            for ed_row in _all_editors(conn, doc_id):
+                ed_id = ed_row["editor"]
+                # The document's own editor names its variant folder, with the
+                # model just recorded; an override-only editor keeps its model in
+                # the per-page front matter (write_edited_pages does that).
+                ed_model = (_doc_get(doc_after, "editor_model")
+                            if ed_id == _doc_get(doc_after, "editor") else None)
+                write_edited_pages(cfg, conn, doc_id, ed_id, model=ed_model)
             if index:
                 index_document(cfg, conn, doc_id, verbose=False)
             else:
@@ -1434,9 +1645,22 @@ def apply_result(
                 print(f"  ! could not render page images for {rel}: {rr.get('error')} "
                       f"(run `pha render --doc {doc_id}` once the source is readable)",
                       file=sys.stderr)
+            if provenance_changed and verbose:
+                pair = _doc_get(doc_after, "palaeographer")
+                model = _doc_get(doc_after, "palaeographer_model")
+                where = f"; previous reading kept at {previous}" if previous else ""
+                print(f"  {rel}: reading recorded as {pair}"
+                      + (f" @ {model}" if model else "") + f"{where}", flush=True)
             applied.append({"relpath": rel, "id": doc_id, "pages_done": have,
                             "page_count": expected, "status": doc_status,
-                            "open_pages": open_pages})
+                            "open_pages": open_pages,
+                            "palaeographer": _doc_get(doc_after, "palaeographer"),
+                            "palaeographer_model": _doc_get(doc_after,
+                                                            "palaeographer_model"),
+                            "editor": _doc_get(doc_after, "editor"),
+                            "editor_model": _doc_get(doc_after, "editor_model"),
+                            "provenance_changed": provenance_changed,
+                            "previous_reading": previous})
 
         if dry_run:
             return {

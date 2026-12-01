@@ -315,6 +315,13 @@ transcription), and that record is what the lease is looked up through.
 An `inbox/<rel>` target is moved into the dropbox first (mirroring the layout;
 only entries you name, refusing to overwrite unless `--force-inbox`).
 
+The payload carries the definition files the shipped `pha.yaml` selects — the
+palaeographer/editor rules **and** their model interfaces — not only those of the
+reader recorded on the document. Changing a sidecar does not re-read anything, so
+the document still names its previous reader; the two can legitimately differ, and
+`handoff out` says so when they do. Only a sidecar counts here: without one, the
+document's recorded pair is what ships.
+
 Renders are NOT carried either way (the worker re-renders to extract), so
 `handoff fetch` rebuilds the page images missing here — a document handed out
 before its first scan has none — and `pha render [--path … | --doc N]` does the
@@ -336,6 +343,16 @@ the same.
 `pha handoff fetch <result>` merges the work into the SAME document — local human
 corrections are kept and reported as conflicts, and a document processed under a
 different palaeographer/editor is reported `stale`.
+
+The returned reading is recorded under the reader and model that actually
+produced it: per page, and for the whole document when everything came back.
+The new text lands in its own `transcription-<reader>@<model>/` folder, the
+previous reading stays on disk untouched, and the printed report names both. A
+reading applied under the configuration that asked for it is therefore **not**
+reported stale, and a later bulk `pha scan` reports the document `unchanged`
+instead of re-reading every page. A mixed document (some pages kept here, or a
+page re-read on its own) keeps its document row and records the pages that came
+back individually.
 
 Identity across machines is `sha256` + dropbox-relative path (ids are
 per-machine and mean nothing across them); only the finished work travels back,

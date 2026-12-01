@@ -2634,6 +2634,18 @@ def cmd_handoff(cfg: Config, args) -> None:
                     f"{c['kept-local']} kept (your reading), "
                     f"{c['conflict']} conflict(s), {c['unread']} never read"
                 )
+                # Say WHICH reading was applied and where the replaced one went
+                # (issue #5): a silent swap under the old reader's name is what
+                # made a correct hand-over look like a re-scan waiting to happen.
+                for a in res["documents"]:
+                    if not a.get("provenance_changed"):
+                        continue
+                    pair = a.get("palaeographer") or "?"
+                    model = a.get("palaeographer_model")
+                    kept = (f"; previous reading kept at {a['previous_reading']}"
+                            if a.get("previous_reading") else "")
+                    print(f"  {a['relpath']}: reading recorded as {pair}"
+                          + (f" @ {model}" if model else "") + kept)
                 if c["blank"]:
                     print(f"  {c['blank']} page(s) came back with no text because the "
                           f"worker READ them and found nothing — recorded as done, the "

@@ -348,20 +348,55 @@ def export_bundle(
                 _copy_tree(rdir, brend / row["sha256"])
 
             # --- model definitions used by this document
+            # `pal`/`ed` remain the ROW's pair: the manifest describes the text the
+            # payload carries. "what this document will run" is resolved below.
             pal = row["palaeographer"]
-            if pal and pal in cfg.palaeographers:
-                pf = cfg.palaeographers[pal].prompt_file
+            ed = row["editor"]
+            # Resolve the stages EXACTLY as a scan does (sidecar-aware) BEFORE
+            # choosing which definition files travel. `row["palaeographer"]` is the
+            # reader that produced the text this payload carries, which is not
+            # necessarily the reader a `pha.yaml` sidecar selects for the run the
+            # target will perform: changing the sidecar does not re-read anything,
+            # so the row legitimately lags it. Shipping only the row's file left a
+            # worker holding a sidecar that named a rules file it did not have
+            # (issue #5) — the scan then fell back to the default palaeographer.
+            try:
+                if src.is_dir():
+                    r_stages = resolve_stages(cfg, src, stem=None)
+                else:
+                    r_stages = resolve_stages(cfg, src.parent, stem=src.stem)
+            except Exception as e:  # noqa: BLE001 - resolution must not abort the bundle
+                if verbose:
+                    print(f"  ! {rel}: could not resolve stages for definitions: {e}",
+                          flush=True)
+                r_stages = {}
+            sc = r_stages.get("sidecar")
+            side_pal = ((r_stages.get("palaeographer") or {}).get("id")
+                        if sc is not None and sc.palaeographer else None)
+            side_ed = ((r_stages.get("editor") or {}).get("id")
+                       if sc is not None and sc.editor_set else None)
+            # The sidecar's choice first (what the target will run), then the row's
+            # (what produced the text already in the payload). When they differ the
+            # payload is self-describing for both, instead of silently swapping one
+            # for the other.
+            for pid in dict.fromkeys(p for p in (side_pal, row["palaeographer"]) if p):
+                if pid not in cfg.palaeographers:
+                    continue
+                pf = cfg.palaeographers[pid].prompt_file
                 if pf and pf.exists() and pf.name not in defs_used["palaeographers"]:
                     _copy2(pf, bdefs["palaeographers"] / pf.name)
                     defs_used["palaeographers"].append(pf.name)
-                _copy_stage_model(cfg, cfg.palaeographers[pal], bdefs["models"], defs_used["models"])
-            ed = row["editor"]
-            if ed and ed in cfg.editors:
-                ef = cfg.editors[ed].prompt_file
+                _copy_stage_model(cfg, cfg.palaeographers[pid], bdefs["models"],
+                                  defs_used["models"])
+            for ed_id in dict.fromkeys(x for x in (side_ed, row["editor"]) if x):
+                if ed_id not in cfg.editors:
+                    continue
+                ef = cfg.editors[ed_id].prompt_file
                 if ef and ef.exists() and ef.name not in defs_used["editors"]:
                     _copy2(ef, bdefs["editors"] / ef.name)
                     defs_used["editors"].append(ef.name)
-                _copy_stage_model(cfg, cfg.editors[ed], bdefs["models"], defs_used["models"])
+                _copy_stage_model(cfg, cfg.editors[ed_id], bdefs["models"],
+                                  defs_used["models"])
             enc_ids: set[str] = set()
             for enc in enc_files:
                 enc_ids.add(enc.stem)
@@ -380,21 +415,9 @@ def export_bundle(
                         _copy2(encf, bdefs["encoders"] / encf.name)
                         defs_used["encoders"].append(encf.name)
                     _copy_stage_model(cfg, cfg.encoders[eid], bdefs["models"], defs_used["models"])
-            # The model a pha.yaml stage names travels with it. `row["palaeographer"]`
-            # is only the content-only RULES id, so `_copy_stage_model` above finds
-            # no model_ref for a sidecar configuration; resolve the stages exactly
-            # as a scan would (sidecar-aware) and copy each declared model file.
-            # A no-op for legacy inline stages (their model_ref is empty).
-            try:
-                if src.is_dir():
-                    r_stages = resolve_stages(cfg, src, stem=None)
-                else:
-                    r_stages = resolve_stages(cfg, src.parent, stem=src.stem)
-            except Exception as e:  # noqa: BLE001 - resolution must not abort the bundle
-                if verbose:
-                    print(f"  ! {rel}: could not resolve stages for model defs: {e}",
-                          flush=True)
-                r_stages = {}
+            # The model each pha.yaml stage names travels with it. `r_stages` was
+            # resolved above (sidecar-aware), so the definitions copied just before
+            # and the models copied here always describe the SAME stages.
             _copy_model_by_id(cfg, (r_stages.get("palaeographer") or {}).get("model_ref"),
                               bdefs["models"], defs_used["models"])
             _copy_model_by_id(cfg, (r_stages.get("editor") or {}).get("model_ref"),

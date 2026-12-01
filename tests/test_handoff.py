@@ -14,12 +14,13 @@ from pathlib import Path
 import pytest
 
 from personal_historical_archive import db as _db
-from personal_historical_archive import handoff, locks
+from personal_historical_archive import handoff, ingest, locks
 from personal_historical_archive.config import Config
 from personal_historical_archive.ingest import (
     _raw_sha,
     sha256_of,
     write_document_pages,
+    write_edited_pages,
 )
 
 
@@ -37,7 +38,8 @@ def _cfg(tmp_path: Path, name: str) -> Config:
     return cfg
 
 
-def _document(cfg: Config, *, pages: int = 3, done: int = 1, reviewed: int = 0):
+def _document(cfg: Config, *, pages: int = 3, done: int = 1, reviewed: int = 0,
+             pal_model: str | None = None):
     """A partially processed document: `done` real pages, the rest stubs."""
     collection = "collections/DI"
     col = cfg.dropbox / collection
@@ -49,6 +51,7 @@ def _document(cfg: Config, *, pages: int = 3, done: int = 1, reviewed: int = 0):
         conn, filename="vol04.pdf", path=str(src), sha256=sha256_of(src),
         size_bytes=src.stat().st_size, mtime=src.stat().st_mtime, kind="pdf",
         now=time.time(), dir_path=collection, palaeographer="ocr", editor="e1",
+        palaeographer_model=pal_model,
     )
     pids = []
     for pno in range(1, pages + 1):
@@ -955,3 +958,317 @@ def test_the_send_hint_names_the_command_for_that_trip():
     assert "pha handoff back" in cli._handoff_send_hint("back")
     for cmd in ("out", "back"):
         assert "no ssh" in cli._handoff_send_hint(cmd)
+
+
+# ------------------------------------- provenance of the applied reading (#5)
+
+def _stage_def(cfg: Config, kind: str, name: str) -> None:
+    """A minimal palaeographer/editor definition, so a sidecar can name it."""
+    d = cfg.palaeographers_dir if kind == "palaeographer" else cfg.editors_dir
+    (d / f"{name}.md").write_text(
+        f"---\nid: {name}\n---\n{kind} rules for {name}\n", encoding="utf-8")
+
+
+def _model_def(cfg: Config, name: str, model: str = "qwen3-vl-8b") -> None:
+    """A model interface the sidecar can name (`models/<id>.md`)."""
+    (cfg.models_dir / f"{name}.md").write_text(
+        f"---\ndescription: test interface\nbase_url: http://127.0.0.1:1234/v1\n"
+        f"model: {model}\n---\n", encoding="utf-8")
+
+
+def _reload(cfg: Config) -> Config:
+    """Definitions are read at load time; re-read the archive after writing one."""
+    return Config.load(cfg.root)
+
+
+def _sidecar(cfg: Config, text: str) -> None:
+    (cfg.dropbox / "collections/DI/vol04.pha.yaml").write_text(text, encoding="utf-8")
+
+
+def test_hand_out_ships_the_sidecar_selected_definitions(
+        tmp_path, monkeypatch, capsys):
+    """The payload carries the sidecar's rules files, not only the row's.
+
+    Changing a sidecar does not re-read anything, so the row still names the
+    reader that produced the current text. It is the sidecar that says what the
+    worker will run — and shipping the row's file instead left the worker with a
+    sidecar naming a definition it did not have (issue #5, part B).
+    """
+    monkeypatch.chdir(tmp_path)
+    a = _cfg(tmp_path, "projA")
+    _stage_def(a, "palaeographer", "ocr")
+    _stage_def(a, "palaeographer", "newreader")
+    _stage_def(a, "editor", "neweditor")
+    _model_def(a, "m-new")
+    _model_def(a, "m-ed")
+    a = _reload(a)
+    _document(a, pages=2, done=2)
+    _sidecar(a, "palaeographer:\n  rules: newreader\n  model: m-new\n"
+                "editor:\n  rules: neweditor\n  model: m-ed\n")
+
+    out = tmp_path / "ho"
+    handoff.export_handoff(a, ["collections/DI"], out, verbose=False)
+
+    assert (out / "defs/palaeographers/newreader.md").is_file(), \
+        "the sidecar's palaeographer must travel"
+    assert (out / "defs/palaeographers/ocr.md").is_file(), \
+        "the reader behind the text already in the payload stays self-describing"
+    assert (out / "defs/editors/neweditor.md").is_file(), \
+        "the sidecar's editor must travel too"
+    manifest = json.loads((out / "handoff.json").read_text(encoding="utf-8"))
+    doc = manifest["documents"][0]
+    assert doc["palaeographer"] == "ocr", "the manifest describes the text it carries"
+    assert doc["stage_palaeographer"] == "newreader"
+    assert doc["stage_palaeographer_model"] == "m-new"
+    assert doc["stage_editor"] == "neweditor"
+    err = capsys.readouterr().err
+    assert "different config" in err and "newreader" in err, \
+        "the owner must be told the worker will re-read under the sidecar's stages"
+
+
+def test_fetch_records_the_workers_reader_and_keeps_the_previous_reading(
+        tmp_path, monkeypatch):
+    """The whole round trip from issue #5.
+
+    The row says `ocr`, the sidecar says `newreader`; the worker reads with
+    `newreader` and returns. `fetch` must record `newreader`, file the reading in
+    its own variant folder, leave the old one on disk, report no staleness, and
+    make the next bulk scan see `unchanged` (no 652-page re-read).
+    """
+    monkeypatch.chdir(tmp_path)
+    a = _cfg(tmp_path, "projA")
+    _stage_def(a, "palaeographer", "ocr")
+    _stage_def(a, "palaeographer", "newreader")
+    _model_def(a, "m-new")
+    a = _reload(a)
+    doc_id, _ = _document(a, pages=2, done=2, pal_model="liteparse-embedded-eng")
+    _sidecar(a, "palaeographer:\n  rules: newreader\n  model: m-new\n")
+
+    out = tmp_path / "ho"
+    handoff.export_handoff(a, ["collections/DI"], out, verbose=False)
+
+    # ---- the worker: a full re-read under the sidecar's reader
+    b = _cfg(tmp_path, "projB")
+    handoff.import_handoff(b, out, verbose=False)
+    conn = _db.connect(b.db_path)
+    try:
+        wdoc = conn.execute("SELECT * FROM documents").fetchone()
+        for p in _db.get_pages(conn, int(wdoc["id"])):
+            text = f"NEWREADER PAGE {p['page_no']}"
+            _db.set_page_result(conn, int(p["id"]), raw_text=text)
+            _db.set_page_edit(conn, int(p["id"]), "e1", text=text.upper(),
+                              raw_sha=_raw_sha(text), editor_model="m-edit")
+        _db.update_document(conn, int(wdoc["id"]), palaeographer="newreader",
+                            palaeographer_model="m-new", editor="e1",
+                            editor_model="m-edit")
+        conn.commit()
+    finally:
+        conn.close()
+
+    back = tmp_path / "ho-back"
+    handoff.build_result(b, out, back, verbose=False)
+    result = json.loads((back / handoff.RESULT_NAME).read_text(encoding="utf-8"))
+    rdoc = result["documents"][0]
+    assert rdoc["palaeographer"] == "newreader"
+    assert rdoc["pages"][0]["palaeographer"] == "newreader", \
+        "the per-page provenance must travel"
+    assert rdoc["pages"][0]["edits"][0]["editor_model"] == "m-edit"
+
+    applied = handoff.apply_result(a, back, verbose=False)
+    assert applied["stale"] == [], \
+        "a reading applied under the config that asked for it is not stale"
+
+    conn = _db.connect(a.db_path)
+    try:
+        doc = _db.get_document(conn, doc_id)
+        pages = _db.get_pages(conn, doc_id)
+        edit = conn.execute(
+            "SELECT editor_model FROM page_edits WHERE page_id = ?",
+            (int(pages[0]["id"]),),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert (doc["palaeographer"], doc["palaeographer_model"]) == ("newreader", "m-new")
+    assert (doc["editor"], doc["editor_model"]) == ("e1", "m-edit")
+    assert all(_db.row_get(p, "palaeographer") == "newreader" for p in pages), \
+        "every page records the reader that produced it"
+    assert edit["editor_model"] == "m-edit"
+
+    lib = a.library / "collections/DI"
+    old = [p for p in lib.rglob("transcription-ocr@liteparse-embedded-eng") if p.is_dir()]
+    new = [p for p in lib.rglob("transcription-newreader@m-new") if p.is_dir()]
+    assert old and new, "the new variant is a NEW folder; the old one is not reused"
+    assert "PAGE 1 machine text" in (old[0] / "page-001.md").read_text(encoding="utf-8"), \
+        "the replaced reading survives on disk"
+    assert "NEWREADER PAGE 1" in (new[0] / "page-001.md").read_text(encoding="utf-8")
+    assert [p for p in lib.rglob("edited-e1@m-edit") if p.is_dir()], \
+        "the editor's model names its variant folder again"
+    assert applied["documents"][0]["provenance_changed"] is True
+    assert applied["documents"][0]["previous_reading"].endswith(
+        "transcription-ocr@liteparse-embedded-eng")
+
+    # ---- acceptance: a later bulk scan must not re-read the document
+    a2 = _reload(a)
+    res = ingest.scan_once(a2, object(), a2.get_palaeographer(), verbose=False,
+                           path="collections/DI/vol04.pdf")
+    assert res["results"][0]["action"] == "skipped"
+    assert res["results"][0]["reason"] == "unchanged"
+
+
+def test_fetch_of_a_mixed_document_keeps_the_row_and_names_the_page(
+        tmp_path, monkeypatch):
+    """A document with a human page plus a worker re-read is MIXED: the document
+    row must not claim the worker's reader, and the page that came back carries
+    its own provenance."""
+    monkeypatch.chdir(tmp_path)
+    a = _cfg(tmp_path, "projA")
+    _stage_def(a, "palaeographer", "ocr")
+    _stage_def(a, "palaeographer", "newreader")
+    a = _reload(a)
+    doc_id, _ = _document(a, pages=3, done=3, reviewed=1)
+    _sidecar(a, "palaeographer:\n  rules: newreader\n  model: m-new\n")
+
+    out = tmp_path / "ho"
+    handoff.export_handoff(a, ["collections/DI"], out, verbose=False)
+    b = _cfg(tmp_path, "projB")
+    handoff.import_handoff(b, out, verbose=False)
+
+    conn = _db.connect(b.db_path)
+    try:
+        wdoc = conn.execute("SELECT * FROM documents").fetchone()
+        pid = conn.execute(
+            "SELECT id FROM pages WHERE document_id = ? AND page_no = 2",
+            (int(wdoc["id"]),),
+        ).fetchone()["id"]
+        _db.set_page_result(conn, int(pid), raw_text="PAGE 2 re-read on the worker")
+        _db.set_page_provenance(conn, int(pid), palaeographer="p3", model="m-p3")
+        conn.commit()
+    finally:
+        conn.close()
+
+    back = tmp_path / "ho-back"
+    handoff.build_result(b, out, back, verbose=False)
+    applied = handoff.apply_result(a, back, verbose=False)
+
+    conn = _db.connect(a.db_path)
+    try:
+        doc = _db.get_document(conn, doc_id)
+        pages = {p["page_no"]: p for p in _db.get_pages(conn, doc_id)}
+    finally:
+        conn.close()
+    assert (doc["palaeographer"], doc["palaeographer_model"]) == \
+        ("ocr", None), "a mixed reading keeps the document row"
+    assert pages[1]["raw_text"] == "PAGE 1 human text", "the human page wins"
+    assert pages[2]["raw_text"] == "PAGE 2 re-read on the worker"
+    assert _db.row_get(pages[2], "palaeographer") == "p3", \
+        "the re-read page names the reader that produced it"
+    assert _db.row_get(pages[2], "palaeographer_model") == "m-p3"
+    assert applied["documents"][0]["provenance_changed"] is False
+
+
+def test_fetch_without_worker_edits_keeps_the_local_edited_variant(
+        tmp_path, monkeypatch):
+    """A worker that re-read the transcription but ran no editor must not move
+    or duplicate the owner's edited variant: its row carries the owner's editor
+    without a model, and adopting that pair would write `edited-<ed>` beside the
+    real `edited-<ed>@<model>`."""
+    monkeypatch.chdir(tmp_path)
+    a = _cfg(tmp_path, "projA")
+    _stage_def(a, "palaeographer", "ocr")
+    _stage_def(a, "palaeographer", "newreader")
+    _model_def(a, "m-new")
+    a = _reload(a)
+    doc_id, pids = _document(a, pages=2, done=2)
+    conn = _db.connect(a.db_path)
+    try:
+        for pid in pids:
+            _db.set_page_edit(conn, int(pid), "e1", text="EDITED BY THE OWNER",
+                              editor_model="m-owner")
+        # a real edit pass records its model on the document row too
+        _db.update_document(conn, doc_id, editor="e1", editor_model="m-owner")
+        conn.commit()
+        write_edited_pages(a, conn, doc_id, "e1", model="m-owner")
+    finally:
+        conn.close()
+    _sidecar(a, "palaeographer:\n  rules: newreader\n  model: m-new\n")
+
+    out = tmp_path / "ho"
+    handoff.export_handoff(a, ["collections/DI"], out, verbose=False)
+    b = _cfg(tmp_path, "projB")
+    handoff.import_handoff(b, out, verbose=False)
+
+    # the worker re-reads every page, but runs no editor pass
+    conn = _db.connect(b.db_path)
+    try:
+        wdoc = conn.execute("SELECT * FROM documents").fetchone()
+        for p in _db.get_pages(conn, int(wdoc["id"])):
+            _db.set_page_result(conn, int(p["id"]),
+                                raw_text=f"NEWREADER PAGE {p['page_no']}")
+        _db.update_document(conn, int(wdoc["id"]), palaeographer="newreader",
+                            palaeographer_model="m-new")
+        conn.commit()
+    finally:
+        conn.close()
+
+    back = tmp_path / "ho-back"
+    handoff.build_result(b, out, back, verbose=False)
+    handoff.apply_result(a, back, verbose=False)
+
+    conn = _db.connect(a.db_path)
+    try:
+        doc = _db.get_document(conn, doc_id)
+    finally:
+        conn.close()
+    assert (doc["palaeographer"], doc["palaeographer_model"]) == ("newreader", "m-new")
+    assert (doc["editor"], doc["editor_model"]) == ("e1", "m-owner"), \
+        "the editor pair must not be taken from a worker that edited nothing"
+    lib = a.library / "collections/DI"
+    assert [p.name for p in lib.rglob("edited-*") if p.is_dir()] == \
+        ["edited-e1@m-owner"], "one logical edit, one variant folder"
+
+
+def test_fetch_does_not_take_the_pair_of_an_unfinished_worker_run(
+        tmp_path, monkeypatch):
+    """A scan that failed before reading (row updated, document not `done`)
+    returns the OLD text; adopting its pair would relabel a reading nobody
+    made. The result stays stale instead."""
+    monkeypatch.chdir(tmp_path)
+    a = _cfg(tmp_path, "projA")
+    _stage_def(a, "palaeographer", "ocr")
+    _stage_def(a, "palaeographer", "newreader")
+    _model_def(a, "m-new")
+    a = _reload(a)
+    doc_id, _ = _document(a, pages=2, done=2, pal_model="liteparse-embedded-eng")
+    _sidecar(a, "palaeographer:\n  rules: newreader\n  model: m-new\n")
+
+    out = tmp_path / "ho"
+    handoff.export_handoff(a, ["collections/DI"], out, verbose=False)
+    b = _cfg(tmp_path, "projB")
+    handoff.import_handoff(b, out, verbose=False)
+
+    conn = _db.connect(b.db_path)
+    try:
+        wdoc = conn.execute("SELECT * FROM documents").fetchone()
+        # a scan that updated its row under the new config, then died: no page
+        # was re-read (the imported text is still there) and the document is not
+        # finished
+        _db.update_document(conn, int(wdoc["id"]), palaeographer="newreader",
+                            palaeographer_model="m-new")
+        _db.set_document_status(conn, int(wdoc["id"]), "processing")
+        conn.commit()
+    finally:
+        conn.close()
+
+    back = tmp_path / "ho-back"
+    handoff.build_result(b, out, back, verbose=False)
+    applied = handoff.apply_result(a, back, verbose=False)
+
+    conn = _db.connect(a.db_path)
+    try:
+        doc = _db.get_document(conn, doc_id)
+    finally:
+        conn.close()
+    assert (doc["palaeographer"], doc["palaeographer_model"]) == \
+        ("ocr", "liteparse-embedded-eng"), \
+        "an unfinished worker run must not relabel the reading"
+    assert applied["stale"], "and the config mismatch is still reported"
