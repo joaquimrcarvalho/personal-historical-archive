@@ -624,6 +624,18 @@
           "commit": "45cc5bf"
         }
       ]
+    },
+    "0.54.1": {
+      "date": "2026-12-01",
+      "summary": "A reading returned from a hand-over is now stored under the reader and model that actually produced it, so the new text gets its own variant folder, the previous reading is kept, and the next scan no longer re-reads the document.",
+      "changes": [
+        {
+          "type": "fix",
+          "scope": "handoff",
+          "text": "record the reader that produced a returned reading",
+          "commit": "1a5e951c7052"
+        }
+      ]
     }
   }
 }
