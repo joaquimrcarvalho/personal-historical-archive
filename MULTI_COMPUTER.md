@@ -362,6 +362,20 @@ Leases live in `<archive>/.pha/handoffs/<id>.json` (machine-local, gitignored).
 `pha handoff status [--json]` / MCP `pha_handoff_status()` show what is out;
 `pha handoff cancel <id>` releases it and refuses a later result.
 
+**Re-applying a result that is already applied.** A failed `fetch` leaves the
+lease `out`, so the same command simply resumes; a *successful* one leaves it
+`applied`, and `fetch` then refuses. If a later pha fixes how a result is applied
+(provenance was the first case), or the worker sends a second, more complete
+result for the same hand-off, the recovery is to set that lease's `state` back to
+`"out"` in `<archive>/.pha/handoffs/<id>.json`, run
+`pha handoff fetch <result> --dry-run`, check that `would_record` names the
+expected reader and that `stale` is empty, then run the fetch for real; it
+returns the lease to `applied` by itself. This re-merges the saved text, so work
+done here since the first fetch is subject to the normal merge rules (a locally
+reviewed page still wins) — re-apply before touching the document again, or
+reconcile its new pages first. There is no dedicated command for this yet;
+editing the lease is the sanctioned escape hatch.
+
 ### What the worker keeps — there is no automatic clean-up
 
 A hand-over is a loan with a **working copy**, not a transfer. `handoff back`
