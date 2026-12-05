@@ -5,9 +5,10 @@
 // `/pha/*` JSON endpoints registered by the host half (lib/index.js).
 import React from 'react'
 import { classifyLink, docSlugFor, parseWikilink, resolveNoteName, slugifyPath } from './links.js'
-import { restorePlan, seedState, seedUi, snapshotView } from './viewmemory.js'
+import { restorePlan, seedNav, seedState, seedUi, snapshotView } from './viewmemory.js'
 import { askContext, mergeDraft } from './askcontext.js'
 import { docNumberLabel, parseNumberQuery } from './query.js'
+import { allBranchPaths, branchChain, buildDocTree, filterDocTree, matchedDocCount, treeEntries } from './navtree.js'
 import { scanRequestText, statusInbox, statusUnscanned } from './statusview.js'
 
 async function get(path) {
@@ -334,6 +335,22 @@ const CSS = [
   '.pha-reading{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}',
   '.pha-group{margin-bottom:10px}',
   '.pha-group-h{font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.05em;padding:4px 2px;color:var(--dsw-alias-label-secondary,inherit)}',
+  // The left pane's collection tree: one row per folder, nesting by indentation, the
+  // subtree's document count on the right, and a caret that only toggles the branch.
+  '.pha-tree{margin:0 0 2px}',
+  '.pha-tree-head{display:flex;align-items:center;gap:4px}',
+  '.pha-tree-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.pha-tree-head .pha-spacer{flex:1 1 auto}',
+  '.pha-tree-tools{display:flex;gap:4px;align-items:center;flex:0 0 auto}',
+  '.pha-tree-head .pha-btn{text-transform:none;letter-spacing:0}',
+  '.pha-branch{display:flex;align-items:center;gap:5px;padding:4px 6px;border-radius:6px;cursor:pointer;border:1px solid transparent;font-size:12px}',
+  '.pha-branch:hover{background:var(--dsw-alias-bg-layer-1,#f2f2f2)}',
+  '.pha-branch-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}',
+  '.pha-branch-count{flex:0 0 auto;font-size:10px;opacity:.55;font-variant-numeric:tabular-nums}',
+  '.pha-caret{flex:0 0 12px;width:12px;text-align:center;font-size:10px;opacity:.65;user-select:none}',
+  '.pha-filter-row{display:flex;gap:4px;align-items:center;margin:0 0 6px}',
+  '.pha-group-toggle{display:flex;align-items:center;gap:4px;cursor:pointer;user-select:none}',
+  '.pha-group-toggle:hover{color:var(--dsw-alias-label-primary,inherit)}',
   '.pha-doc{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:6px;cursor:pointer;border:1px solid transparent}',
   '.pha-doc:hover{background:var(--dsw-alias-bg-layer-1,#f2f2f2)}',
   '.pha-doc.sel{background:var(--dsw-alias-bg-layer-2,#e8e8e8);border-color:var(--dsw-alias-border-l2,#999)}',
@@ -560,6 +577,12 @@ function PhaView(props) {
   const h = React.createElement
   const [state, setState] = React.useState(() => seedState({ docs: null, docsErr: null, archive: null, selectedId: null, detail: null, hits: null, searchMode: false, notes: null, selectedNote: null, noteMode: false, page: null, pageReq: null, pageErr: null, editMsg: null, pendingPages: null, pendingNeeds: null, defs: null, selectedDef: null, defMode: false, defMsg: null, config: null, configMode: false, configMsg: null, collEncoders: null, plainOverride: null, pageLoading: false, noteMsg: null, status: null, statusErr: null, inboxSel: null, inboxPlan: null, inboxMsg: null, inboxBusy: false, bib: null, bibErr: null, srcMsg: null, recordMode: false, records: null, recordsTotal: 0, recordsOffset: 0, recordsLimit: 25, recordsErr: null, recordLoading: false, recordFilters: { encoder: '', kind: '', field: '', ignoreCase: false }, recordCounts: null, searchSource: 'pages', listMode: 'pages', textMode: 'raw', selectedRecordId: null, pageRecords: null, pageRecordsLoading: false, pageRecordsErr: null }, viewBoot))
   const [searchText, setSearchText] = React.useState('')
+  // The left pane's own state: which collection branches are open and which side
+  // sections (notes, definitions, inbox…) the reader expanded. Remembered per session.
+  const [nav, setNav] = React.useState(() => seedNav(viewBoot))
+  // Navigation, not content search: this narrows the document list only and never
+  // touches the archive index.
+  const [docFilter, setDocFilter] = React.useState('')
   const [jump, setJump] = React.useState('')
   const [range, setRange] = React.useState(1)
   const [leftPct, setLeftPct] = React.useState(() => seedUi(viewBoot).leftPct)
@@ -620,8 +643,52 @@ function PhaView(props) {
   // Keep this session's reading position, so switching tabs and coming back lands on the
   // same document and page.
   React.useEffect(() => {
-    viewMemory.set(sid, snapshotView(state, { textOn: textOn, showImg: showImg, leftPct: leftPct, mediaPct: mediaPct, indexPct: indexPct }))
+    viewMemory.set(sid, snapshotView(state, { textOn: textOn, showImg: showImg, leftPct: leftPct, mediaPct: mediaPct, indexPct: indexPct }, nav))
   })
+
+  // Opening a document opens the collections that contain it, so the row is visible
+  // both on a fresh selection and when a restored position arrives before the list.
+  React.useEffect(() => {
+    const id = state.selectedId
+    if ((id === null || id === undefined) || !state.docs) return
+    const doc = state.docs.find((d) => Number(d.id) === Number(id))
+    if (!doc) return
+    const chain = branchChain(doc.dir_path)
+    if (!chain.length) return
+    setNav((nv) => {
+      let changed = false
+      const expanded = Object.assign({}, nv.expanded)
+      for (const path of chain) if (!expanded[path]) { expanded[path] = true; changed = true }
+      return changed ? Object.assign({}, nv, { expanded: expanded }) : nv
+    })
+  }, [state.selectedId, state.docs])
+
+  // A note or a definition opened from a link must not stay hidden in a collapsed
+  // side section.
+  React.useEffect(() => {
+    const def = state.selectedDef
+    const note = state.selectedNote
+    const kind = (def && (state.defs || []).find((d) => d.path === def.path) || {}).kind
+    const key = (def && kind) ? 'def-' + kind : (state.noteMode && note) ? 'notes' : null
+    if (!key) return
+    setNav((nv) => {
+      if (nv.sections[key] === true) return nv
+      return Object.assign({}, nv, { sections: Object.assign({}, nv.sections, { [key]: true }) })
+    })
+  }, [state.selectedDef, state.defs, state.selectedNote, state.noteMode])
+
+  // Bring the selected document's row into view once, when the selection (or the list
+  // holding it) changes — never on every branch toggle, which would fight the reader.
+  const revealedRef = React.useRef(null)
+  React.useEffect(() => {
+    if (!rootEl || state.selectedId === null || state.selectedId === undefined) return
+    const key = String(state.selectedId)
+    if (revealedRef.current === key) return
+    const el = rootEl.querySelector ? rootEl.querySelector('.pha-left .pha-tree-doc.sel') : null
+    if (!el) return
+    revealedRef.current = key
+    if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
+  }, [state.selectedId, state.docs, nav, rootEl])
 
   React.useEffect(() => {
     if (!state.selectedNote || !noteAnchor) return
@@ -1233,11 +1300,6 @@ function PhaView(props) {
     }
     const byName = (a, b) => String(a.filename || '').localeCompare(String(b.filename || ''), undefined, { sensitivity: 'base' })
     for (const key of Object.keys(byColl).sort()) groups.push({ key, docs: Object.values(byColl[key]).sort(byName) })
-  } else if (s.docs) {
-    const map = {}
-    for (const d of s.docs) { const key = d.dir_path || '(root)'; (map[key] = map[key] || []).push(d) }
-    const byName = (a, b) => String(a.filename || '').localeCompare(String(b.filename || ''), undefined, { sensitivity: 'base' })
-    for (const key of Object.keys(map).sort()) groups.push({ key, docs: map[key].sort(byName) })
   }
   if (s.detail && s.detail.edits) { const seen = {}; for (const e of s.detail.edits) if (!seen[e.editor]) { seen[e.editor] = true; editors.push(e.editor) } }
 
@@ -1336,8 +1398,31 @@ function PhaView(props) {
     h('span', { className: 'pha-doc-name' }, u.name),
     sourceButton({ under: 'inbox', rel: u.rel_path }, 'open this parked item in your default app'),
   )
-  const unscannedList = unscannedGroups.length ? h('div', { className: 'pha-group' },
-    h('div', { className: 'pha-group-h' }, 'new in dropbox — not scanned (' + countOf(unscannedGroups) + ')'),
+  // ---- collapsible side sections ------------------------------------------------
+  // The pane holds the archive (the collection tree below) and the archive's working
+  // material (notes, rules, inbox, dropbox). Each section header is a toggle; the
+  // open/closed state is remembered with the reading position.
+  const sectionOpen = (key, openDefault) => (nav.sections[key] === undefined ? openDefault : !!nav.sections[key])
+  const toggleSection = (key, openDefault) => setNav((nv) => {
+    const current = nv.sections[key] === undefined ? openDefault : !!nv.sections[key]
+    return Object.assign({}, nv, { sections: Object.assign({}, nv.sections, { [key]: !current }) })
+  })
+  const section = (key, title, openDefault, body) => {
+    const open = sectionOpen(key, openDefault)
+    return h('div', { className: 'pha-group', key: key },
+      h('div', {
+        className: 'pha-group-h pha-group-toggle',
+        title: (open ? 'collapse ' : 'expand ') + title,
+        onClick: () => toggleSection(key, openDefault),
+      },
+        h('span', { className: 'pha-caret' }, open ? '▾' : '▸'),
+        h('span', null, title)),
+      open ? body : null,
+    )
+  }
+
+  const unscannedList = unscannedGroups.length ? section('dropbox-new',
+    'new in dropbox — not scanned (' + countOf(unscannedGroups) + ')', true,
     unscannedGroups.map((g) => [
       h('div', { className: 'pha-doc static', key: 'un-' + (g.rel_path || 'root'), title: 'in the dropbox but not in the archive yet' },
         h('span', { className: 'pha-chip busy' }, 'new'),
@@ -1349,14 +1434,14 @@ function PhaView(props) {
         h('span', { className: 'pha-doc-name' }, u.name),
         sourceButton({ under: 'dropbox', rel: u.rel_path }),
       )),
-    ]),
-    h('div', { className: 'pha-doc static', key: 'un-actions' },
-      h('button', { className: 'pha-btn small primary', title: 'put a scan request in the message box', onClick: askToScan }, 'Ask to scan'),
-      h('span', { className: 'pha-muted', style: { marginLeft: 6 } }, 'pha scan'),
-    ),
-  ) : null
-  const inboxList = inboxGroups.length ? h('div', { className: 'pha-group' },
-    h('div', { className: 'pha-group-h' }, 'inbox — on hold (' + countOf(inboxGroups) + ')'),
+    ]).concat([
+      h('div', { className: 'pha-doc static', key: 'un-actions' },
+        h('button', { className: 'pha-btn small primary', title: 'put a scan request in the message box', onClick: askToScan }, 'Ask to scan'),
+        h('span', { className: 'pha-muted', style: { marginLeft: 6 } }, 'pha scan'),
+      ),
+    ])) : null
+  const inboxList = inboxGroups.length ? section('inbox-hold',
+    'inbox — on hold (' + countOf(inboxGroups) + ')', true,
     inboxGroups.map((g) => [
       h('div', {
         className: 'pha-doc' + (inboxSelKey === 'collection:' + g.rel_path ? ' sel' : ''),
@@ -1369,15 +1454,12 @@ function PhaView(props) {
         h('span', { className: 'pha-doc-meta' }, g.count + ' doc' + (g.count === 1 ? '' : 's')),
       ),
       g.units.map((u) => inboxUnitRow(u)),
-    ]),
-  ) : null
-  const noteList = (s.notes && s.notes.length) ? h('div', { className: 'pha-group' },
-    h('div', { className: 'pha-group-h' }, 'notes  (' + s.notes.length + ')'),
+    ])) : null
+  const noteList = (s.notes && s.notes.length) ? section('notes', 'notes  (' + s.notes.length + ')', true,
     s.notes.map((n) => h('div', { className: 'pha-doc' + (s.selectedNote && s.selectedNote.name === n.name ? ' sel' : ''), key: n.name, onClick: () => openNote(n.name) },
       h('span', { className: 'pha-chip dim' }, 'note'),
       h('span', { className: 'pha-doc-name', title: n.file }, n.name),
-    )),
-  ) : null
+    ))) : null
 
   // Archive definition folders (models / palaeographers / editors) — pick one to
   // read it; Edit opens it in the OS-default editor via `pha open <path>`.
@@ -1385,13 +1467,11 @@ function PhaView(props) {
   const defGroupFor = (kind) => {
     const items = (s.defs || []).filter((d) => d.kind === kind)
     if (!items.length) return null
-    return h('div', { className: 'pha-group', key: 'def-' + kind },
-      h('div', { className: 'pha-group-h' }, kind + '  (' + items.length + ')'),
+    return section('def-' + kind, kind + '  (' + items.length + ')', false,
       items.map((d) => h('div', { className: 'pha-doc' + (s.selectedDef && s.selectedDef.path === d.path ? ' sel' : ''), key: d.path, onClick: () => openDef(d) },
         h('span', { className: 'pha-chip dim' }, DEF_LABEL[kind]),
         h('span', { className: 'pha-doc-name', title: d.path }, d.name),
-      )),
-    )
+      )))
   }
   // Reading/extraction rules first — palaeographer, editor, encoders — and the
   // per-collection encoders render right after the top-level encoders/ section so
@@ -1404,14 +1484,129 @@ function PhaView(props) {
   const collEncGroups = (() => {
     const by = {}
     for (const e of (s.collEncoders || [])) (by[e.collection] = by[e.collection] || []).push(e)
-    return Object.keys(by).sort().map((coll) => h('div', { className: 'pha-group', key: 'collenc-' + coll },
-      h('div', { className: 'pha-group-h' }, 'encoders · ' + coll.replace(/^collections\//, '') + '  (' + by[coll].length + ')'),
+    return Object.keys(by).sort().map((coll) => section('collenc-' + coll,
+      'encoders · ' + coll.replace(/^collections\//, '') + '  (' + by[coll].length + ')', false,
       by[coll].slice().sort((a, b) => String(a.name).localeCompare(String(b.name))).map((e) => h('div', { className: 'pha-doc' + (s.selectedDef && s.selectedDef.path === e.path ? ' sel' : ''), key: e.path, onClick: () => openDef(e) },
         h('span', { className: 'pha-chip dim' }, 'encoder'),
         h('span', { className: 'pha-doc-name', title: e.path }, e.name),
-      )),
-    ))
+      ))))
   })()
+
+  // ---- the collection tree ------------------------------------------------------
+  // `/pha/documents` is flat; the pane navigates folders, so the rows become a tree
+  // (navtree.js). A branch opens on click; the selected document's branch opens by
+  // itself, and a filter narrows the tree without touching the archive index.
+  function toggleBranch(path) {
+    setNav((nv) => Object.assign({}, nv, {
+      expanded: Object.assign({}, nv.expanded, { [path]: !nv.expanded[path] }),
+    }))
+  }
+  function expandAllBranches() {
+    const expanded = {}
+    for (const path of allBranchPaths(buildDocTree(s.docs || []).roots)) expanded[path] = true
+    setNav((nv) => Object.assign({}, nv, { expanded: expanded }))
+  }
+  function collapseAllBranches() {
+    setNav((nv) => Object.assign({}, nv, { expanded: {} }))
+  }
+
+  // One document row, indented to its branch. `label` is the collection's own name when
+  // a one-document folder is shown as the document itself (the scan's file name is then
+  // in the tooltip); `flat` keeps the caret column so the row aligns with branches.
+  function treeDocRow(d, depth, label, flat) {
+    const lease = leaseFor(s.status, d.id)
+    return h('div', {
+      className: 'pha-doc pha-tree-doc' + (s.selectedId === d.id ? ' sel' : ''),
+      key: 'doc-' + d.id,
+      title: 'doc #' + d.id + ' · ' + relPath(d) + (label && label !== d.filename ? '\n' + d.filename : ''),
+      style: { paddingLeft: (6 + depth * 12) + 'px' },
+      onClick: () => openDoc(d.id),
+    },
+      flat ? h('span', { className: 'pha-caret', key: 'gap' }, '') : null,
+      h('span', { className: 'pha-doc-id' }, docNumberLabel(d.id)),
+      lease
+        ? h('span', { className: 'pha-chip busy', title: handoverTitle(lease) }, 'hand-over')
+        : h('span', { className: 'pha-chip ' + statusClass(d.status) }, d.status || '?'),
+      h('span', { className: 'pha-doc-name', title: d.filename }, label || d.filename),
+      (d.reference || d.bib_sidecar_present)
+        ? h('span', {
+            className: 'pha-chip ' + (/unverified/i.test(d.bib_origin || '') ? 'busy' : 'dim'),
+            title: d.reference || ('bibliographic sidecar: ' + (d.bib_sidecar_name || '')),
+          }, 'bib')
+        : null,
+      h('span', { className: 'pha-doc-meta' }, (d.page_count || 0) + 'p' + (d.palaeographer ? ' · ' + d.palaeographer : '')),
+      (s.recordCounts && s.recordCounts[d.id])
+        ? h('span', {
+            className: 'pha-chip rec',
+            title: s.recordCounts[d.id] + ' encoder record' + (s.recordCounts[d.id] === 1 ? '' : 's'),
+          }, s.recordCounts[d.id] + 'r')
+        : null,
+      d.path ? sourceButton({ doc: d.id }) : null,
+    )
+  }
+
+  // A branch row, then its sub-branches and its own documents when open. A folder that
+  // holds exactly one document is rendered as that document: this archive is built
+  // mostly of one-work collections, and three clicks per work is the wall the tree is
+  // meant to remove.
+  function treeEntryNode(entry, depth, forceOpen) {
+    const node = entry.node
+    if (!node.children.length && node.count === 1 && entry.docs.length === 1 && (!forceOpen || entry.all)) {
+      const d = entry.docs[0]
+      return treeDocRow(d, depth, (forceOpen && !entry.all) ? d.filename : node.name, true)
+    }
+    const open = forceOpen || !!nav.expanded[node.path]
+    const countText = (forceOpen && !entry.all && entry.matchCount !== node.count)
+      ? entry.matchCount + '/' + node.count
+      : String(node.count)
+    return h('div', { className: 'pha-tree-branch', key: 'branch-' + node.path },
+      h('div', {
+        className: 'pha-branch' + (open ? ' open' : ''),
+        key: 'h',
+        style: { paddingLeft: (4 + depth * 12) + 'px' },
+        title: node.path + ' — ' + node.count + ' document' + (node.count === 1 ? '' : 's')
+          + ', ' + node.pages + ' page' + (node.pages === 1 ? '' : 's'),
+        onClick: forceOpen ? undefined : () => toggleBranch(node.path),
+      },
+        h('span', { className: 'pha-caret' }, open ? '▾' : '▸'),
+        h('span', { className: 'pha-branch-name' }, node.name),
+        h('span', { className: 'pha-branch-count' }, countText),
+      ),
+      open ? h('div', { className: 'pha-tree-children', key: 'c' },
+        [].concat(
+          entry.children.map((child) => treeEntryNode(child, depth + 1, forceOpen)),
+          entry.docs.map((d) => treeDocRow(d, depth + 1)),
+        )) : null,
+    )
+  }
+
+  function docTreeBlock(tree, filtered, entries, shown) {
+    const filterText = docFilter.trim()
+    return h('div', { className: 'pha-tree-block' },
+      h('div', { className: 'pha-group-h pha-tree-head' },
+        h('span', { className: 'pha-tree-title' }, 'documents  (' + (filtered ? shown + ' / ' + tree.totalDocs : tree.totalDocs) + ')'),
+        h('span', { className: 'pha-spacer' }),
+        h('span', { className: 'pha-tree-tools' },
+          h('button', { className: 'pha-btn small', title: 'expand every collection', onClick: expandAllBranches }, 'expand'),
+          h('button', { className: 'pha-btn small', title: 'collapse every collection', onClick: collapseAllBranches }, 'collapse'),
+        ),
+      ),
+      h('div', { className: 'pha-filter-row' },
+        h('input', {
+          className: 'pha-input',
+          placeholder: 'filter documents — name, collection or #number',
+          value: docFilter,
+          title: 'narrow the document list (this does not search the archive text)',
+          onChange: (e) => setDocFilter(e.target.value),
+          onKeyDown: (e) => { if (e.key === 'Escape') setDocFilter('') },
+        }),
+        filterText ? h('button', { className: 'pha-btn small', title: 'clear the filter', onClick: () => setDocFilter('') }, '✕') : null,
+      ),
+      entries.length
+        ? h('div', { className: 'pha-tree' }, entries.map((entry) => treeEntryNode(entry, 0, !!filtered)))
+        : h('div', { className: 'pha-empty' }, filterText ? 'No documents match' : 'No documents in this archive'),
+    )
+  }
 
   // One row of the per-document Records list. Selecting it is the whole action — like
   // clicking a page number: land on its start page and show the record(s) for that page
@@ -1544,43 +1739,29 @@ function PhaView(props) {
       s.recordsErr ? h('div', { className: 'pha-muted' }, s.recordsErr) : null,
     )
   } else {
-    body = s.docsErr ? h('div', { className: 'pha-err' }, s.docsErr) : (s.docs ? h('div', null,
-      groups.map((g) => h('div', { className: 'pha-group', key: g.key },
-        h('div', { className: 'pha-group-h' }, g.key + '  (' + g.docs.length + ')'),
-        g.docs.map((d) => {
-          const lease = leaseFor(s.status, d.id)
-          return h('div', { className: 'pha-doc' + (s.selectedId === d.id ? ' sel' : ''), key: d.id, title: 'doc #' + d.id, onClick: () => openDoc(d.id) },
-          h('span', { className: 'pha-doc-id' }, docNumberLabel(d.id)),
-          lease
-            ? h('span', { className: 'pha-chip busy', title: handoverTitle(lease) }, 'hand-over')
-            : h('span', { className: 'pha-chip ' + statusClass(d.status) }, d.status || '?'),
-          h('span', { className: 'pha-doc-name', title: d.filename }, d.filename),
-          // A reference is marked from the sidecar's presence on disk (right even before the
-          // snapshot exists); amber when the record's own origin says it is unverified.
-          (d.reference || d.bib_sidecar_present)
-            ? h('span', {
-                className: 'pha-chip ' + (/unverified/i.test(d.bib_origin || '') ? 'busy' : 'dim'),
-                title: d.reference || ('bibliographic sidecar: ' + (d.bib_sidecar_name || '')),
-              }, 'bib')
-            : null,
-          h('span', { className: 'pha-doc-meta' }, (d.page_count || 0) + 'p' + (d.palaeographer ? ' · ' + d.palaeographer : '')),
-          (s.recordCounts && s.recordCounts[d.id])
-            ? h('span', {
-                className: 'pha-chip rec',
-                title: s.recordCounts[d.id] + ' encoder record' + (s.recordCounts[d.id] === 1 ? '' : 's'),
-              }, s.recordCounts[d.id] + 'r')
-            : null,
-          d.path ? sourceButton({ doc: d.id }) : null,
-          )
-        }),
-      )),
-      unscannedList,
-      inboxList,
-      noteList,
-      defGroups,
-      collEncGroups,
-      modelGroups,
-    ) : h('div', { className: 'pha-empty' }, 'Loading documents…'))
+    if (s.docsErr) {
+      body = h('div', { className: 'pha-err' }, s.docsErr)
+    } else if (!s.docs) {
+      body = h('div', { className: 'pha-empty' }, 'Loading documents…')
+    } else {
+      const tree = buildDocTree(s.docs)
+      const filterText = docFilter.trim()
+      const wantedId = parseNumberQuery(filterText)
+      const filtered = (filterText || wantedId !== null)
+        ? filterDocTree(tree.roots, filterText, { docId: wantedId })
+        : null
+      const entries = filtered || treeEntries(tree.roots)
+      const shown = filtered ? matchedDocCount(entries) : tree.totalDocs
+      body = h('div', null,
+        docTreeBlock(tree, filtered, entries, shown),
+        unscannedList,
+        inboxList,
+        noteList,
+        defGroups,
+        collEncGroups,
+        modelGroups,
+      )
+    }
   }
   // What the last "open" press did (the OS app is launched on the archive machine,
   // so the answer — the opened path, or why nothing opened — is worth showing).

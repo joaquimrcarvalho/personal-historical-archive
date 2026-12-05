@@ -22,7 +22,7 @@ drive the **personal-historical-archive** tool from chat, on any machine that ha
   `/pha/status`, `/pha/archive`), plus `/pha/source`, which opens a document's original
   PDF / image folder through `pha open --source` — all registered on the harness
   `webServer` service.
-- **A PHA conversation view** (document list + search, a per-document **Pages / Records** switch in a height-resizable page-list panel
+- **A PHA conversation view** (a collapsible **collection tree** of the archive with aggregate counts and a list filter, + search, a per-document **Pages / Records** switch in a height-resizable page-list panel
   (browse by page or by encoder rows; selecting a record opens its page and shows
   the record(s) for that page as a third reading view beside raw and edited, with
   every record that starts on the page shown) and an archive-wide Records mode with filters and

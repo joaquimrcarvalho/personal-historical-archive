@@ -127,11 +127,19 @@ function renderLoadedView(stateOverrides, harness) {
         // The two boolean view toggles are initialized from functions: turn the image
         // pane on so the reading pane (and the link under the image) is rendered.
         if (typeof init === 'function' && typeof v === 'boolean') return [true, () => {}]
-        // The first plain string hook is the search box: a check may type into it,
-        // since a stubbed setState cannot.
+        // The left pane's tree state ({ expanded, sections }): a check may seed which
+        // branches/sections are open, since a stubbed setState cannot toggle them.
+        if (v && typeof v === 'object'
+            && Object.prototype.hasOwnProperty.call(v, 'expanded')
+            && Object.prototype.hasOwnProperty.call(v, 'sections')) {
+          return [hx.nav !== undefined ? Object.assign({}, v, hx.nav) : v, () => {}]
+        }
+        // The plain string hooks are the search box and the document-list filter: a
+        // check may type into either, since a stubbed setState cannot.
         if (typeof v === 'string') {
           stringSeen += 1
           if (stringSeen === 1 && hx.searchText !== undefined) return [hx.searchText, () => {}]
+          if (stringSeen === 2 && hx.docFilter !== undefined) return [hx.docFilter, () => {}]
         }
         return [v, () => {}]
       },
@@ -207,6 +215,85 @@ try {
     'no pha serve link when the page JSON has no page_url')
 } catch (e) {
   check(false, 'the loaded view renders and its "open"/serve actions work — threw: ' + e.message)
+}
+
+// ---- the left pane's collection tree -------------------------------------------
+//
+// The document list is a tree of the archive's folders: a branch is collapsed until
+// opened, carries the aggregate document count of its whole subtree, and a folder that
+// holds exactly one document is shown as that document (one click, not two).
+const TREE_DOCS = [
+  { id: 18, filename: 'schutte.pdf', dir_path: 'collections/schutte', kind: 'pdf', page_count: 3, status: 'done', path: '/a/dropbox/collections/schutte/schutte.pdf' },
+  { id: 1, filename: '1576', dir_path: 'collections/cat/portugal', kind: 'dir', page_count: 4, status: 'done', path: '/a/dropbox/collections/cat/portugal/1576' },
+  { id: 2, filename: '1577', dir_path: 'collections/cat/portugal', kind: 'dir', page_count: 4, status: 'done', path: '/a/dropbox/collections/cat/portugal/1577' },
+  { id: 3, filename: 'solo.pdf', dir_path: 'collections/academic-works/baldini', kind: 'pdf', page_count: 5, status: 'done', path: '/a/dropbox/collections/academic-works/baldini/solo.pdf' },
+]
+
+const flatText = (n) => {
+  if (n === null || n === undefined) return ''
+  if (typeof n === 'string' || typeof n === 'number') return String(n)
+  if (Array.isArray(n)) return n.map(flatText).join('')
+  return flatText(n.children)
+}
+const withClass = (nodes, cls) => nodes.filter((n) => String((n.props && n.props.className) || '').split(/\s+/).includes(cls))
+const idsOf = (nodes) => withClass(nodes, 'pha-doc-id').map(flatText)
+
+try {
+  const collapsed = renderLoadedView({ docs: TREE_DOCS })
+  check(withClass(collapsed.nodes, 'pha-branch-name').map(flatText).join('|') === 'academic-works|cat',
+    'the top level is the collection tree, not a flat list of folder groups')
+  check(withClass(collapsed.nodes, 'pha-branch-count').map(flatText).join('|') === '1|2',
+    'a branch shows the aggregate document count of its subtree')
+  check(idsOf(collapsed.nodes).join('|') === '#18',
+    'a one-document collection is shown as that document')
+  check(!idsOf(collapsed.nodes).includes('#1'),
+    'a collapsed branch hides its documents')
+  check(collapsed.nodes.some((n) => n.type === 'input' && /filter documents/.test(String(n.props.placeholder || ''))),
+    'the document list carries its own filter box')
+  check(collapsed.nodes.some((n) => n.type === 'button' && /expand/.test(flatText(n))),
+    'the tree offers "expand all"')
+} catch (e) {
+  check(false, 'the collection tree renders collapsed by default — threw: ' + e.message)
+}
+
+try {
+  const opened = renderLoadedView({ docs: TREE_DOCS }, {
+    nav: { expanded: { 'collections/cat': true, 'collections/cat/portugal': true } },
+  })
+  check(idsOf(opened.nodes).sort().join('|') === '#1|#18|#2',
+    'opening a branch reveals its documents, nested through sub-collections')
+  check(withClass(opened.nodes, 'pha-branch-name').map(flatText).join('|') === 'academic-works|cat|portugal',
+    'a sub-collection is a branch of its parent')
+} catch (e) {
+  check(false, 'opening a branch reveals its subtree — threw: ' + e.message)
+}
+
+try {
+  const filtered = renderLoadedView({ docs: TREE_DOCS }, { docFilter: 'portugal' })
+  check(idsOf(filtered.nodes).sort().join('|') === '#1|#2',
+    'the list filter prunes to the matching collection and auto-opens it')
+  check(!withClass(filtered.nodes, 'pha-branch-name').some((n) => flatText(n) === 'academic-works'),
+    'the filter hides branches with no match')
+  const byNumber = renderLoadedView({ docs: TREE_DOCS }, { docFilter: '#3' })
+  check(byNumber.nodes.some((n) => flatText(n) === 'solo.pdf'),
+    'the filter accepts #N and keeps the path to that document')
+  const none = renderLoadedView({ docs: TREE_DOCS }, { docFilter: 'zzz-nothing' })
+  check(none.nodes.some((n) => String(n.props.className || '') === 'pha-empty' && /No documents match/.test(flatText(n))),
+    'a filter that matches nothing says so')
+} catch (e) {
+  check(false, 'the document-list filter narrows the tree — threw: ' + e.message)
+}
+
+try {
+  const DEFS = [{ kind: 'models', name: 'minimax', path: '/a/models/minimax.md', content: '' }]
+  const closed = renderLoadedView({ docs: TREE_DOCS, defs: DEFS })
+  check(!closed.nodes.some((n) => flatText(n) === 'minimax'),
+    'the rule/model sections start collapsed, out of the reader\'s way')
+  const opened = renderLoadedView({ docs: TREE_DOCS, defs: DEFS }, { nav: { sections: { 'def-models': true } } })
+  check(opened.nodes.some((n) => flatText(n) === 'minimax'),
+    'a side section opens when it is toggled (and the choice is remembered)')
+} catch (e) {
+  check(false, 'side sections collapse and open — threw: ' + e.message)
 }
 
 const NOTE = [

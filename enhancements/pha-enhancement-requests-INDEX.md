@@ -25,6 +25,7 @@ or otherwise resolved; the document remains for the record.
 
 | Request | Status | Summary and remaining work |
 |---|---|---|
+| [pha-view-navigation-enhancement-request.md](pha-view-navigation-enhancement-request.md) | IMPLEMENTED (unreleased) | The left pane is a collapsible collection tree: aggregate counts per branch, a one-document folder shown as its document, a list filter over names/paths/`#N`, auto-reveal of the open document, and the same disclosure for notes/rules/inbox sections. Expansion is remembered per session. Remaining: release it. |
 | [pha-post-filter-replay-enhancement-request.md](pha-post-filter-replay-enhancement-request.md) | Draft | Replay post filters without re-running the model; procedure proved by hand. |
 | [pha-notes-search-enhancement-request.md](pha-notes-search-enhancement-request.md) | IMPLEMENTED (unreleased) | The notes are indexed (`notes`/`notes_fts`) and searched: `--source pages/records/notes/all`, `pha notes`, `pha_search(source=...)`, and the search skill offers them as memory. See §7 for what shipped vs the draft. |
 | [pha-encoder-tools-enhancement-request.md](pha-encoder-tools-enhancement-request.md) | PARTLY IMPLEMENTED | The markdown-from-records artifact filter shipped; the structure prescan is still open. |

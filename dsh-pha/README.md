@@ -206,7 +206,8 @@ from **one `pha status --json` call** (the CLI's own answer, so the view applies
 its own — a directory-of-images is one document, a sidecar is not a document, the inbox is
 excluded from the dropbox walk):
 
-- **documents** — rows in the archive, grouped by collection;
+- **documents** — rows in the archive, in a collapsible collection tree (see
+  [Navigating a large archive](#navigating-a-large-archive));
 - **`new in dropbox — not scanned`** — in the dropbox but with no row yet. Not selectable
   (there is nothing to read yet), with a count per collection and an **Ask to scan** button
   that drafts *"Scan the dropbox items that are not in the archive yet — 6 document(s):
@@ -268,11 +269,42 @@ nothing else. The CLI re-validates the path, so it can never reach outside `inbo
 `../` path, an absolute path or a dot-path is refused before anything moves, and a bare GET
 is rejected without an explicit confirmation.
 
+### Navigating a large archive
+
+The left pane's document list is a **tree of the archive's collections**, not one flat
+group per folder. A document's `dir_path` breaks into segments, the single redundant
+`collections/` root is dropped from the labels, and every folder is a branch that opens
+and closes:
+
+- **collapsed by default** — the pane opens as a map of the archive's collections, with an
+  aggregate document count on each branch (a branch counts everything below it). The
+  `expand` / `collapse` buttons above the list act on the whole tree;
+- **a folder holding exactly one document is shown as that document** — this archive is
+  built largely of one-work collections, so the collection's own name is the row and one
+  click opens it (the scan's file name is in the tooltip). This removes the
+  expand-folder → expand-work → click-file triple click for most of the archive;
+- **the open document's branch opens by itself** and its row is scrolled into view, so a
+  restored reading position is never hidden inside a closed folder. Closing that branch
+  afterwards is left to the reader;
+- **the filter box** above the tree narrows it as you type: case-insensitive over the file
+  name and the collection path, plus `#18` for one document number. Naming a collection
+  (`reference-works`) shows that whole collection; naming a file keeps only the matching
+  documents, with the path to them open. It only narrows the list — the search box at the
+  top of the pane is what searches the archive's text;
+- the open branches are remembered **per session** with the reading position, so switching
+  to Chat and back restores the shape you left.
+
+The side sections use the same disclosure header: notes, `new in dropbox`, the inbox,
+palaeographers/editors/encoders, models, and collection-local encoders. The rule and model
+sections start closed (they are configuration, not reading) and the actionable lists stay
+open; a note or a definition opened from a link opens its own section.
+
 ### Finding a document by number
 
 Every pha command — and most archive feedback — names a document by its number
 (`pha page 18 74`, "doc #18"). The view therefore shows that number on every row of the
-document list and of the search results (`#18  [status]  filename`), and the search box
+document list and of the search results (`#18  [status]  name`, the collection's own name
+for a one-document folder), and the search box
 accepts it directly: typing **`#18`** opens document 18 instead of searching. A number that
 does not exist says so in the list rather than silently searching.
 

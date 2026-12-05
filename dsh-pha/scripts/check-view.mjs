@@ -11,7 +11,10 @@
 import { askContext, mergeDraft } from '../src/client/askcontext.js'
 import { docNumberLabel, parseNumberQuery } from '../src/client/query.js'
 import { scanRequestText, statusInbox, statusUnscanned } from '../src/client/statusview.js'
-import { restorePlan, seedState, seedUi, snapshotView } from '../src/client/viewmemory.js'
+import {
+  allBranchPaths, branchChain, buildDocTree, filterDocTree, matchedDocCount, treeEntries,
+} from '../src/client/navtree.js'
+import { restorePlan, seedNav, seedState, seedUi, snapshotNav, snapshotView } from '../src/client/viewmemory.js'
 
 let failures = 0
 const eq = (actual, expected, label) => {
@@ -60,6 +63,16 @@ eq(seedUi(null), { textOn: true, showImg: false, leftPct: 38, mediaPct: 45, inde
 eq(seedUi({ ui: { mediaPct: 70 } }).mediaPct, 70, 'a resized image share is remembered')
 eq(seedUi({ ui: { mediaPct: 0 } }).mediaPct, 45, 'a nonsense share falls back to the default')
 eq(seedUi({ ui: { textOn: false } }).textOn, false, '"text off" is remembered, not defaulted to on')
+
+console.log('snapshotNav / seedNav — which branches and sections are open')
+eq(snapshotView(DEFAULTS, {}).nav, { expanded: [], sections: {} }, 'a fresh view has nothing open')
+eq(snapshotNav({ expanded: { b: true, a: false, c: true }, sections: { notes: true } }),
+  { expanded: ['b', 'c'], sections: { notes: true } }, 'only open branches are kept, sorted (stable snapshots)')
+eq(seedNav({ nav: { expanded: ['collections/cat', 'collections/cat/portugal'], sections: { 'def-models': false } } }),
+  { expanded: { 'collections/cat': true, 'collections/cat/portugal': true }, sections: { 'def-models': false } },
+  'a snapshot becomes the renderer lookup')
+eq(seedNav(null), { expanded: {}, sections: {} }, 'no memory -> everything collapsed')
+eq(seedNav({ nav: { expanded: ['', 7, null] } }), { expanded: {}, sections: {} }, 'nonsense path entries are ignored')
 
 console.log('restorePlan — what still has to be loaded')
 eq(restorePlan(docSnap), { kind: 'document', id: 22, page: 437, edited: true }, 'a document needs its detail + page')
@@ -111,6 +124,70 @@ eq(docNumberLabel(18), '#18', 'the archive number')
 eq(docNumberLabel('18'), '#18', 'accepts the string form the JSON gives')
 eq(docNumberLabel(0), '', 'no badge for a missing id')
 eq(docNumberLabel(null), '', 'no badge without an id')
+
+console.log('buildDocTree — folders nest, the collections/ root is dropped, counts aggregate')
+const TREE_DOCS = [
+  { id: 1, filename: 'a.pdf', dir_path: 'collections/reference-works/backer', page_count: 10 },
+  { id: 2, filename: 'b.pdf', dir_path: 'collections/reference-works/backer', page_count: 5 },
+  { id: 3, filename: 'c.pdf', dir_path: 'collections/reference-works', page_count: 7 },
+  { id: 4, filename: 'd.pdf', dir_path: 'collections/academic-works/baldini', page_count: 3 },
+  { id: 5, filename: 'e.pdf', dir_path: 'documents', page_count: 1 },
+]
+const tree = buildDocTree(TREE_DOCS)
+eq(tree.roots.map((n) => n.name), ['academic-works', 'documents', 'reference-works'],
+  'the visible top level is the collection, not collections/')
+eq([tree.totalDocs, tree.totalPages], [5, 26], 'archive totals')
+const ref = tree.roots.find((n) => n.name === 'reference-works')
+eq([ref.count, ref.pages], [3, 22], 'a branch counts its whole subtree')
+eq(ref.docs.map((d) => d.id), [3], 'documents sitting directly in a collection stay there')
+eq(ref.children.map((n) => [n.path, n.count, n.pages]),
+  [['collections/reference-works/backer', 2, 15]], 'a child branch keeps the full path')
+eq(ref.children[0].displayPath, 'reference-works/backer', 'the label path drops collections/')
+eq(tree.roots.find((n) => n.name === 'documents').count, 1, 'documents outside collections/ get their own branch')
+eq(buildDocTree([]).roots, [], 'an empty archive has no branches')
+eq(buildDocTree([{ id: 9, filename: 'loose.pdf', dir_path: '', page_count: 2 }]).roots.map((n) => n.name),
+  ['(archive root)'], 'a document at the dropbox root is never dropped')
+
+console.log('branchChain — what has to open to reveal a document')
+eq(branchChain('collections/reference-works/backer'),
+  ['collections/reference-works', 'collections/reference-works/backer'], 'outermost branch first')
+eq(branchChain('documents'), ['documents'], 'a top-level folder')
+eq(branchChain(''), [], 'nothing to open for a root document')
+eq(branchChain('collections'), ['collections'], 'a document parked in collections/ opens that root')
+
+console.log('filterDocTree — a branch name keeps its subtree, a filename prunes it')
+const entries = treeEntries(tree.roots)
+eq(matchedDocCount(entries), 5, 'unfiltered entries stand for every document')
+eq(entries.find((e) => e.node.name === 'reference-works').children[0].docs.map((d) => d.id),
+  [1, 2], 'entries carry each branch\'s own documents')
+eq(allBranchPaths(tree.roots).sort(),
+  ['collections/academic-works', 'collections/academic-works/baldini',
+    'collections/reference-works', 'collections/reference-works/backer', 'documents'].sort(),
+  'every branch path for "expand all"')
+
+const byBranch = filterDocTree(tree.roots, 'BACKER')
+eq(byBranch.length, 1, 'a branch-name match keeps only that branch')
+eq([byBranch[0].node.name, byBranch[0].children[0].node.name, byBranch[0].matchCount],
+  ['reference-works', 'backer', 2], 'the path to the match stays and counts its documents')
+eq(matchedDocCount(byBranch), 2, 'and the total is the matching documents')
+
+const byDoc = filterDocTree(tree.roots, 'a.p')
+eq(byDoc.length, 1, 'a filename match prunes sibling branches')
+eq(byDoc[0].matchCount, 1, 'only the matching document counts')
+eq(byDoc[0].children[0].docs.map((d) => d.id), [1], 'the path to that document stays')
+
+eq(filterDocTree(tree.roots, 'reference-works')[0].matchCount, 3,
+  'matching the collection name shows its whole subtree')
+eq(filterDocTree(tree.roots, 'collections/reference-works')[0].matchCount, 3,
+  'a path typed with the collections/ root still matches')
+eq(filterDocTree(tree.roots, 'zzz-nothing'), [], 'no match -> no entries')
+eq(filterDocTree(tree.roots, ''), null, 'an empty filter means "no filter"')
+
+const byId = filterDocTree(tree.roots, '', { docId: 4 })
+eq([byId.length, byId[0].children[0].node.name, byId[0].children[0].docs.map((d) => d.filename)],
+  [1, 'baldini', ['d.pdf']], '#4 keeps the path to exactly that document')
+eq(matchedDocCount(byId), 1, '#4 matches one document')
+eq(filterDocTree(tree.roots, '', { docId: 9999 }), [], 'an unknown document number matches nothing')
 
 console.log('statusUnscanned / statusInbox — shaped from pha status, never re-counted')
 const STATUS = {

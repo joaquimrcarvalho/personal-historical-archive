@@ -11,10 +11,11 @@
 // file into lib/client.js (the served bundle stays one dependency-free module).
 
 /** What to remember: the selection (document + page + variant, note, definition, inbox
- *  item, search results) and the view preferences. The archive-wide Records mode is a
- *  reading *position* too, so its mode + filters come back; its fetched rows never do
- *  (they are re-read from the archive, like every other piece of content). */
-export function snapshotView(state, ui) {
+ *  item, search results), the view preferences, and which branches/sections the reader
+ *  opened. The archive-wide Records mode is a reading *position* too, so its mode +
+ *  filters come back; its fetched rows never do (they are re-read from the archive,
+ *  like every other piece of content). */
+export function snapshotView(state, ui, nav) {
   const s = state || {}
   const u = ui || {}
   const doc = (s.selectedId === null || s.selectedId === undefined)
@@ -41,7 +42,28 @@ export function snapshotView(state, ui) {
       mediaPct: Number(u.mediaPct) > 0 ? Number(u.mediaPct) : 45,
       indexPct: Number(u.indexPct) > 0 ? Number(u.indexPct) : 30,
     },
+    nav: snapshotNav(nav),
   }
+}
+
+/** The left pane's own state: which collection branches are open and which side
+ *  sections (notes, definitions, inbox…) the reader expanded. Stored as a sorted path
+ *  list so a snapshot compares equal from one render to the next. */
+export function snapshotNav(nav) {
+  const n = nav || {}
+  const expanded = Object.keys(n.expanded || {}).filter((path) => !!n.expanded[path]).sort()
+  return { expanded: expanded, sections: Object.assign({}, n.sections || {}) }
+}
+
+/** Seed the left pane's state from a snapshot: a branch list becomes the lookup the
+ *  renderer and the toggles use, and an unknown/legacy snapshot means "all collapsed". */
+export function seedNav(memory) {
+  const n = (memory && memory.nav) || {}
+  const expanded = {}
+  for (const path of (n.expanded || [])) {
+    if (typeof path === 'string' && path) expanded[path] = true
+  }
+  return { expanded: expanded, sections: Object.assign({}, n.sections || {}) }
 }
 
 /** Seed a fresh component state from a snapshot: the *identity* of the selection comes
