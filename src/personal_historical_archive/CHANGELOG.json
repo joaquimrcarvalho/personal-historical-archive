@@ -636,6 +636,30 @@
           "commit": "1a5e951c7052"
         }
       ]
+    },
+    "0.55.0": {
+      "date": "2026-12-05",
+      "summary": "Search is fast enough to be the default: a memory-mapped vector cache answers a 529k-chunk query in half a second, and this release also makes a move keep a document's processing route, defaults reading copies to 200 dpi, and turns encoders into an explicit library.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "search",
+          "text": "a memory-mapped vector cache, route-aware moves, 200 dpi reading copies",
+          "commit": "1a7ad2bb87b2"
+        },
+        {
+          "type": "docs",
+          "scope": "multi-computer",
+          "text": "the recovery for re-applying an applied result",
+          "commit": "b7c5dff7b20c"
+        },
+        {
+          "type": "feat",
+          "scope": "dsh-pha",
+          "text": "collection tree navigation in the PHA view",
+          "commit": "9764a075a4d0"
+        }
+      ]
     }
   }
 }
