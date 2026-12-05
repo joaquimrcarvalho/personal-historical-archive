@@ -121,9 +121,10 @@ def test_config_own_sidecar_is_not_flagged_inherited(tmp_path, capsys):
     assert data["inherited"] is False
 
 
-def test_config_resolves_collection_encoders(tmp_path, capsys):
-    """The resolved config reports the encoders that actually run for the
-    document — here discovered from the collection's encoders/ folder."""
+def test_config_resolves_only_encoders_the_sidecar_names(tmp_path, capsys):
+    """A collection's `encoders/` folder is a LIBRARY, not a default: nothing in
+    it runs until the sidecar names it. (Auto-discovery used to run every file,
+    which leaked one work's encoder onto its siblings.)"""
     cfg = _make_cfg(tmp_path)
     cfg.ensure_dirs()
     col = cfg.dropbox / "collections" / "COLX"
@@ -132,10 +133,41 @@ def test_config_resolves_collection_encoders(tmp_path, capsys):
         "---\nid: table\ndescription: tabular records\n---\n\nrules here\n", encoding="utf-8")
     (col / "encoders" / "_sample.md").write_text("ignored\n", encoding="utf-8")
 
+    # bare folder: no encoder runs
+    cli.cmd_config(cfg, SimpleNamespace(doc=None, path="collections/COLX", write=False, json=True))
+    assert json.loads(capsys.readouterr().out)["resolved"]["encoders"] == []
+
+    # naming it is the opt-in
+    (col / "pha.yaml").write_text(
+        "encoders:\n  - rules: table\n    model: default\n", encoding="utf-8")
     cli.cmd_config(cfg, SimpleNamespace(doc=None, path="collections/COLX", write=False, json=True))
     data = json.loads(capsys.readouterr().out)
 
     encs = data["resolved"]["encoders"]
     assert [e["id"] for e in encs] == ["table"]          # _sample.md ignored
     assert encs[0]["path"].endswith("encoders/table.md")
-    assert encs[0]["source"] == "directory"
+    assert encs[0]["source"].endswith("(pha.yaml)")
+
+
+def test_config_reports_which_sidecar_set_each_key(tmp_path, capsys):
+    """Provenance is per top-level key: an inherited `palaeographer` and a local
+    `editor: null` must name two different files."""
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    upper = cfg.dropbox / "collections"
+    upper.mkdir(parents=True, exist_ok=True)
+    (upper / "pha.yaml").write_text(
+        "palaeographer:\n  rules: default\n  model: default\n"
+        "render:\n  render_dpi: 300\n", encoding="utf-8")
+    d = upper / "COLX"
+    d.mkdir(parents=True)
+    (d / "pha.yaml").write_text("editor: null\n", encoding="utf-8")
+
+    cli.cmd_config(cfg, SimpleNamespace(doc=None, path="collections/COLX",
+                                        write=False, json=False))
+    out = capsys.readouterr().out
+
+    assert "which sidecar set each key" in out
+    assert "palaeographer" in out and "collections/pha.yaml" in out
+    assert "editor" in out and "collections/COLX/pha.yaml" in out
+    assert "render" in out and "collections/pha.yaml" in out

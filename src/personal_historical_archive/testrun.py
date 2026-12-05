@@ -241,7 +241,10 @@ def _resolve_encoders(
         )
         out.append((enc, encoder_file_named(enc_override, file_dir, cfg.dropbox),
                     enc_override, f"flag:{enc_override}", model_hint))
-    elif sc.encoders:
+    elif sc.encoders is not None:
+        # `is not None`, not truthiness: an explicit `encoders: []` means NONE
+        # and must not fall through to directory discovery (pha_encode already
+        # treats it that way; the two paths must agree).
         for spec in sc.encoders:
             enc = _load(spec.rules)
             if enc is not None:

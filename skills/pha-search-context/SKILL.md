@@ -139,6 +139,25 @@ Run the search from the shell when the archive is on this machine:
 runtimes the `pha_search` tool is keyword-only and capped at 5–20 hits with no
 way to widen it; if that is what you have, say so and use the CLI instead.
 
+### "Why" questions: the synthesis works, and the sources' vocabulary
+
+A question of the form "why did this happen?" is rarely answered by the primary
+document that raises it. The explanation lives in the **synthesis works** — the
+province's history, the reference histories, the editorial introductions — which
+an archive usually keeps as a collection of their own
+(`collections/reference-works/…`). Before concluding that the archive has
+nothing:
+
+- **sweep the reference works explicitly**, not the whole archive:
+  `pha search "…" --collection collections/reference-works --limit 25`;
+- **search in the words the sources use**, not the modern label. For foreigners
+  in Portugal a 16th-century page says `estrangeiros`, `os países do Norte`,
+  `de Castela`, `província` — while `alemães` or `flamengos` appears, at best,
+  in a footnote; an exact-word search then ranks by the footnote;
+- **treat equal scores as a tie.** Five hits at the same score are five
+  equally plausible pages in no useful order: read them, or narrow the query,
+  rather than reporting the first as the best.
+
 ### "Do we have X?" is a catalogue question
 
 A full-text search answers *"where is X mentioned?"*, never *"do we own X?"*.
@@ -352,6 +371,9 @@ Every substantive claim should cite the source it came from:
       was reported ("searched A, B; nothing in C") rather than implied.
 - [ ] "Do we have X?" was answered from the catalogue (`pha documents` /
       `pha bib`), distinguishing a holding from a citation.
+- [ ] A "why" question was swept in the reference works and in the sources'
+      own vocabulary before saying the archive has nothing, and equal scores
+      were read as a tie rather than a ranking.
 - [ ] The notes were searched for the subject, and any note hits were
       **offered to the user** before being folded into an answer.
 - [ ] A note that was used is reported as an earlier conclusion, kept separate

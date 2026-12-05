@@ -1,6 +1,7 @@
 # pha enhancement requests - index
 
-Last reviewed: 2026-10-23. Current release: pha 0.46.5.
+Last reviewed: 2026-12-03 (the archivist request and the job-start path bug were
+added; older rows were not re-verified). Current release: pha 0.54.1.
 
 This file is the map, not the detail: each row links to the full document.
 Open includes anything not fully shipped. A partially implemented item stays
@@ -13,6 +14,7 @@ or otherwise resolved; the document remains for the record.
 
 | Report | Status | Remaining |
 |---|---|---|
+| [pha-job-start-drops-non-ascii-path-bug-report.md](pha-job-start-drops-non-ascii-path-bug-report.md) | OPEN (2026-12-03, 0.54.1) | `pha_job_start` drops a `path` that fails `/^[\w./ -]+$/` (any accent: `Guzmán`) and spawns the base command **unscoped**; with `--reprocess` that is a whole-dropbox scan. Fix: validate relative segments (Unicode allowed, reject `..`/absolute/leading `-`) and **throw** instead of running without `--path`. Workaround documented in `jesuit-archive/skills/archive-archivist/SKILL.md` and `AGENTS.md`. |
 | [pha-archive-pointer-loss-bug-report.md](pha-archive-pointer-loss-bug-report.md) | PARTLY FIXED | D1/D2/D4: defaults still seeded before an archive check, silent project-root fallback, no machine-level pointer; dsh-pha should treat configured: false as no archive. |
 | [pha-latin-not-translated-thinking-disabled-bug-report.md](pha-latin-not-translated-thinking-disabled-bug-report.md) | PHA SIDE FIXED | F3 config-declared page-range editors; F5 a language guard that warns when a promised translation did not happen. |
 | [pha-orphaned-model-lock-wedges-every-job-bug-report.md](pha-orphaned-model-lock-wedges-every-job-bug-report.md) | PARTLY FIXED | F1 age rule for a live-looking pid; F3 heartbeat; F4 unlock / orphan reporting; F5 an honest holder message. |
@@ -25,6 +27,7 @@ or otherwise resolved; the document remains for the record.
 
 | Request | Status | Summary and remaining work |
 |---|---|---|
+| [pha-archivist-role-enhancement-request.md](pha-archivist-role-enhancement-request.md) | DRAFT — package ready, not merged | A bundled `archive-archivist` skill plus an opt-in request queue in `notes/archivist/`: read freely, write only through the archivist. Includes the queue helper, the request template, the conditional `AGENTS.md` rule, queue tests and a validated upstream package (12/12 wiring, 10/10 archive-skill test, 16/16 update test). Phase 1 is ready to merge; Phase 2 proposes `pha archivist init/list/report`. |
 | [pha-view-navigation-enhancement-request.md](pha-view-navigation-enhancement-request.md) | IMPLEMENTED (unreleased) | The left pane is a collapsible collection tree: aggregate counts per branch, a one-document folder shown as its document, a list filter over names/paths/`#N`, auto-reveal of the open document, and the same disclosure for notes/rules/inbox sections. Expansion is remembered per session. Remaining: release it. |
 | [pha-post-filter-replay-enhancement-request.md](pha-post-filter-replay-enhancement-request.md) | Draft | Replay post filters without re-running the model; procedure proved by hand. |
 | [pha-notes-search-enhancement-request.md](pha-notes-search-enhancement-request.md) | IMPLEMENTED (unreleased) | The notes are indexed (`notes`/`notes_fts`) and searched: `--source pages/records/notes/all`, `pha notes`, `pha_search(source=...)`, and the search skill offers them as memory. See §7 for what shipped vs the draft. |

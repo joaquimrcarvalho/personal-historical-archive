@@ -825,6 +825,40 @@ removed.
 
 ---
 
+## When the disk fills up
+
+The biggest thing an archive stores is the page images — the pictures of the
+pages your agent reads. They are there so that you (or the agent) can look at
+the original when a passage is in doubt. Once a document has been read, those
+pictures can be kept as a smaller **reading copy**, still enough to check a page
+on screen; the full detail is remade automatically if that page is ever read
+again.
+
+You do not delete anything, and you do not need to find the folder. Ask:
+
+```
+The disk is nearly full. How much space do the page images take, and how much
+would be freed by keeping only the smaller reading copies? Tell me before
+changing anything.
+```
+
+Your agent looks first — it changes nothing — and answers in plain language:
+how much space the pictures take, how much would be freed, and how long it
+would take. Then, with your go-ahead, it reduces them page by page. The
+transcriptions, the edited text, your own corrections, the search index and the
+original documents are not touched. If the computer sleeps or the work is
+interrupted, nothing is lost: asking again continues from where it stopped. If
+you would rather start with one collection, say which one.
+
+If you only want the number, ask only that ("how much room would that free?") —
+a question changes nothing.
+
+In an archive that has an **archivist** (a dedicated agent role), your agent
+hands this kind of work to it and reports back; you still just ask, in the same
+words. You never type a command, and you never have to edit a request file.
+
+---
+
 ## Troubleshooting (quick)
 
 - **Nothing happens, or an error mentions a model** → for a **local** model,

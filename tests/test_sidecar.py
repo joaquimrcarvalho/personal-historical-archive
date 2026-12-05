@@ -168,3 +168,47 @@ def test_wheel_force_includes_the_schema():
     assert force.get("schema/pha-sidecar.schema.json") == (
         "personal_historical_archive/schema/pha-sidecar.schema.json"
     )
+
+
+# --------------------------------------------------------------- provenance
+
+def test_resolve_sidecar_records_which_file_set_each_key(tmp_path):
+    """The merge is per top-level key, so `source` (last file read) is not
+    enough: provenance must name the file behind EACH key."""
+    root = tmp_path / "dropbox"
+    coll = root / "collections"
+    work = coll / "workA"
+    work.mkdir(parents=True)
+    (coll / "pha.yaml").write_text(
+        "palaeographer:\n  rules: a\n  model: m\nrender:\n  render_dpi: 300\n",
+        encoding="utf-8")
+    (work / "pha.yaml").write_text("editor: null\n", encoding="utf-8")
+    (work / "vol.pha.yaml").write_text("render:\n  render_dpi: 400\n", encoding="utf-8")
+
+    sc = resolve_sidecar(root, work, stem="vol")
+
+    assert sc.key_sources["palaeographer"] == (coll / "pha.yaml").resolve()
+    assert sc.key_sources["editor"] == (work / "pha.yaml").resolve()
+    assert sc.key_sources["render"] == (work / "vol.pha.yaml").resolve()
+    assert [p.name for p in sc.files] == ["pha.yaml", "pha.yaml", "vol.pha.yaml"]
+    assert sc.render == {"render_dpi": 400}          # nearest wins, per key
+    assert sc.palaeographer.rules == "a"             # ancestor key still applies
+
+
+def test_resolve_sidecar_stem_file_overrides_where_the_document_sidecar_is(tmp_path):
+    """A move resolves the destination route before its `<stem>.pha.yaml` has
+    physically moved, so the override points at the source file."""
+    root = tmp_path / "dropbox"
+    work = root / "collections" / "a"
+    other = root / "collections" / "b"
+    work.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (work / "pha.yaml").write_text("palaeographer:\n  rules: a\n  model: m\n",
+                                   encoding="utf-8")
+    (other / "vol.pha.yaml").write_text("editor: null\n", encoding="utf-8")
+
+    sc = resolve_sidecar(root, work, stem="vol", stem_file=other / "vol.pha.yaml")
+
+    assert sc.editor_set is True and sc.editor is None
+    assert sc.key_sources["editor"] == other / "vol.pha.yaml"
+    assert sc.key_sources["palaeographer"] == (work / "pha.yaml").resolve()

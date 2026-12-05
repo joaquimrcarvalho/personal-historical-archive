@@ -17,6 +17,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from . import db
+from . import vectorcache
 from . import locks
 from . import notes as notes_memory
 from . import render_cache
@@ -5260,6 +5261,17 @@ def reindex_all(cfg: Config, client: ModelClient, verbose: bool = True,
             out["notes"] = note_report.get("indexed", 0)
             out["notes_embedded"] = note_report.get("embedded", 0)
             out["notes_error"] = note_report.get("error")
+        # Refresh the memory-mapped vector cache while the lock is still held:
+        # the pass changed vectors, and building here keeps the next search at
+        # ~1 s instead of paying the one-off rebuild (60 s on a 530k-chunk
+        # archive) inside a question. A failure is reported, never fatal.
+        changed = (sum(counts.values()) or records_count
+                   or (note_report or {}).get("embedded"))
+        if changed:
+            try:
+                out["vector_cache"] = vectorcache.rebuild(conn, cfg.embed_model)
+            except Exception as err:  # noqa: BLE001 - the reindex itself succeeded
+                out["vector_cache_error"] = str(err)
         return out
     finally:
         conn.close()

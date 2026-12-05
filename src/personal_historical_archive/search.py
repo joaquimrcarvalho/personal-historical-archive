@@ -7,6 +7,7 @@ import numpy as np
 from . import db
 from . import locks
 from . import notes as notes_memory
+from . import vectorcache
 from .config import Config
 from .embed import cosine, prefixed, unpack
 from .model_client import ModelClient, ModelError
@@ -30,6 +31,15 @@ def _embed_query(client: ModelClient, model: str, query: str) -> np.ndarray | No
     if not vecs:
         return None
     return np.asarray(vecs[0], dtype=np.float32)
+
+
+def _top_k(scores: np.ndarray, k: int) -> np.ndarray:
+    """Positions of the k best scores, best first (argpartition, not a sort)."""
+    k = max(1, min(int(k), len(scores)))
+    if k >= len(scores):
+        return np.argsort(-scores)
+    part = np.argpartition(-scores, k - 1)[:k]
+    return part[np.argsort(-scores[part])]
 
 
 def _decorate(conn: sqlite3.Connection, chunk_id: int, row, source: str, score) -> dict | None:
@@ -154,10 +164,35 @@ def semantic_search(
     query: str,
     limit: int,
     collection: str | None = None,
+    cache=None,
 ) -> list[dict]:
     q = _embed_query(client, model, query)
     if q is None:
         return []
+    if cache is not None:
+        # One BLAS matmul over the memory-mapped matrix. Stored rows are unit
+        # vectors, so the dot product is the cosine: same ranking as the loop
+        # below, at 0.47 s instead of 129 s for the archive.
+        scores = cache.scores(q)
+        ids = np.asarray(cache.ids)
+        if collection:
+            allowed = db.chunk_ids_in_collection(conn, collection)
+            if not allowed:
+                return []
+            mask = np.isin(ids, np.fromiter(allowed, dtype=np.int64,
+                                            count=len(allowed)))
+            scores = np.where(mask, scores, -np.inf)
+        out = []
+        for pos in _top_k(scores, max(limit * 4, 40)):
+            score = float(scores[pos])
+            if not np.isfinite(score):
+                continue
+            hit = _decorate(conn, int(ids[pos]), None, "semantic", round(score, 5))
+            if hit:
+                out.append(hit)
+            if len(out) >= limit:
+                break
+        return out
     # Score ONLY vectors this model produced. Cosine across two embedding
     # models is not meaningful; with a different quantization of the same base
     # model it does not error but quietly ranks the other model's chunks out,
@@ -296,7 +331,28 @@ def semantic_record_search(
     record_kind: str | None = None,
     fields: dict | None = None,
     ignore_case: bool = False,
+    cache=None,
 ) -> list[dict]:
+    filters = bool(collection or encoder or record_kind or fields)
+    if cache is not None and not filters:
+        q = _embed_query(client, model, query)
+        if q is None:
+            return []
+        scores = cache.scores(q)
+        order = _top_k(scores, max(limit * 4, 40))
+        rows = db.record_rows_by_ids(conn, [int(cache.ids[pos]) for pos in order])
+        out = []
+        for pos in order:
+            row = rows.get(int(cache.ids[pos]))
+            if row is None:
+                continue
+            hit = _decorate_record(conn, row, "semantic",
+                                   round(float(scores[pos]), 5))
+            if hit:
+                out.append(hit)
+            if len(out) >= limit:
+                break
+        return out
     rows = db.all_record_embeddings(
         conn, collection=collection, encoder=encoder,
         record_kind=record_kind, embed_model=model, fields=fields,
@@ -337,6 +393,7 @@ def _record_semantic_arm(
         conn, client, cfg.embed_model, query, limit,
         collection=collection, encoder=encoder, record_kind=record_kind,
         fields=fields, ignore_case=ignore_case,
+        cache=vectorcache.get(conn, "records", cfg.embed_model),
     )
     stale = db.stale_record_embedding_stats(conn, cfg.embed_model)
     stale_note = None
@@ -403,11 +460,27 @@ def note_keyword_search(conn: sqlite3.Connection, query: str, limit: int) -> lis
 
 
 def note_semantic_search(conn: sqlite3.Connection, client: ModelClient, model: str,
-                         query: str, limit: int) -> list[dict]:
+                         query: str, limit: int, cache=None) -> list[dict]:
     # A note is embedded CHUNK by chunk (a long note does not fit the model's
     # context), so the note's score is its best-matching chunk. Taking the max
     # rather than summing keeps a very long note from outranking a short, more
     # focused one just by having more chunks.
+    if cache is not None:
+        q = _embed_query(client, model, query)
+        if q is None:
+            return []
+        # A note counts by its BEST chunk, so the per-note max is the score.
+        note_ids = np.asarray(cache.ids)
+        uniq, inverse = np.unique(note_ids, return_inverse=True)
+        best = np.full(len(uniq), -np.inf, dtype=np.float32)
+        np.maximum.at(best, inverse, cache.scores(q))
+        out = []
+        for pos in _top_k(best, limit):
+            hit = _decorate_note(db.get_note(conn, note_id=int(uniq[pos])),
+                                 "semantic", round(float(best[pos]), 5))
+            if hit:
+                out.append(hit)
+        return out
     rows = db.all_note_chunk_embeddings(conn, embed_model=model)
     if not rows or client is None:
         return []
@@ -460,7 +533,9 @@ def _note_arms(conn: sqlite3.Connection, client: ModelClient, cfg: Config,
     if mode != "keyword":
         note = _embed_lock_note(cfg, allow_embed)
         if note is None:
-            sem = note_semantic_search(conn, client, cfg.embed_model, query, limit)
+            sem = note_semantic_search(
+                conn, client, cfg.embed_model, query, limit,
+                cache=vectorcache.get(conn, "notes", cfg.embed_model))
     return kw, sem, note
 
 
@@ -524,7 +599,9 @@ def _page_search(
                 "re-run when it finishes, pass --force, or point "
                 "embeddings.base_url at a separate server.")
     else:
-        sem = semantic_search(conn, client, cfg.embed_model, query, limit, collection)
+        sem = semantic_search(
+            conn, client, cfg.embed_model, query, limit, collection,
+            cache=vectorcache.get(conn, "pages", cfg.embed_model))
         # Only meaningful when the embed ran: a skipped arm is already explained.
         stale = _stale_embedding_note(conn, cfg.embed_model)
 

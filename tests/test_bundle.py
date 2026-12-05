@@ -311,6 +311,9 @@ def test_bundle_move_single_doc_keeps_shared_sidecars(tmp_path, monkeypatch):
     (col / "palaeographer").write_text("p1\n")
     (col / "encoders").mkdir()
     (col / "encoders" / "table.md").write_text("---\nmodel: fake\n---\nExtract.\n")
+    # encoders are opt-in: a folder's encoders/ is a library, so name it
+    (col / "pha.yaml").write_text(
+        "encoders:\n  - rules: table\n    model: fake\n", encoding="utf-8")
     src = col / "doc.pdf"
     src.write_bytes(b"%PDF-1.4 single")
     conn = _db.connect(cfg_a.db_path)
@@ -359,6 +362,9 @@ def test_bundle_single_document_target(tmp_path, monkeypatch):
     (col / "encoders" / "table.md").write_text(
         "---\ndescription: tables\nmodel: fake-enc\n---\nExtract tables.\n"
     )
+    # encoders are opt-in: a folder's encoders/ is a library, so name it
+    (col / "pha.yaml").write_text(
+        "encoders:\n  - rules: table\n    model: fake\n", encoding="utf-8")
     src = col / "doc.pdf"
     src.write_bytes(b"%PDF-1.4 single")
     conn = _db.connect(cfg_a.db_path)

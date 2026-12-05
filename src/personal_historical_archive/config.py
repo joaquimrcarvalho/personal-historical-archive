@@ -902,7 +902,7 @@ class Config:
             render_dpi=int(ext.get("render_dpi", 200)),
             max_image_px=int(ext.get("max_image_px", 1800)),
             jpeg_quality=int(ext.get("jpeg_quality", 88)),
-            reading_dpi=_reading_dpi(ext.get("reading_dpi", 100)),
+            reading_dpi=_reading_dpi(ext.get("reading_dpi", 200)),
             disk_low_gb=int(ext.get("disk_low_gb", 10)),
             chunk_chars=int(ext.get("chunk_chars", 2000)),
             chunk_overlap=int(ext.get("chunk_overlap", 200)),
@@ -1562,7 +1562,7 @@ def _p(root: Path, s: str) -> Path:
     return p if p.is_absolute() else (root / p).resolve()
 
 
-def _reading_dpi(value, default: int = 100) -> int:
+def _reading_dpi(value, default: int = 200) -> int:
     """Parse `extraction.reading_dpi`: an integer, or null/0 for "no reduction".
 
     The render cache is reduced to this dpi once a page no longer has to be read

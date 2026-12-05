@@ -89,6 +89,14 @@ class Sidecar:
     encoders: list[StageSpec] | None = None  # None = unspecified (dir discovery)
     render: dict = field(default_factory=dict)  # subset of render_dpi/max_image_px/jpeg_quality
     source: Path | None = None
+    # Provenance, which the merge would otherwise lose. The merge is per TOP-LEVEL
+    # key, so one document can take `palaeographer` from the collection and
+    # `editor: null` from its own folder: `source` alone (the LAST file read)
+    # cannot say which file decided what. `key_sources` maps each top-level key
+    # that was actually set to the sidecar file that set it; `files` lists every
+    # sidecar that contributed, root first (nearest last).
+    key_sources: dict[str, Path] = field(default_factory=dict)
+    files: list[Path] = field(default_factory=list)
 
 
 def _normalize_filter(value):
@@ -180,30 +188,50 @@ def sidecar_chain(dropbox: Path, file_dir: Path) -> list[Path]:
     return list(reversed(chain))
 
 
-def resolve_sidecar(dropbox: Path, file_dir: Path, stem: str | None = None) -> Sidecar:
+def resolve_sidecar(dropbox: Path, file_dir: Path, stem: str | None = None,
+                    stem_file: Path | None = None) -> Sidecar:
     """Merge the pha.yaml sidecars along the chain root→nearest (per-key).
 
     `stem` names a document-specific sidecar (`<stem>.pha.yaml` next to the
-    document) that wins over the directory-level `pha.yaml`."""
+    document) that wins over the directory-level `pha.yaml`. `stem_file`
+    overrides WHERE that document-specific file is read from — used by a move
+    to resolve the route a document would get at the destination while its
+    `<stem>.pha.yaml` still sits at the source.
+    """
     merged: dict = {}
+    key_sources: dict[str, Path] = {}
+    files: list[Path] = []
     last_source: Path | None = None
     for d in sidecar_chain(dropbox, file_dir):
         p = d / "pha.yaml"
         if p.is_file():
-            merged.update(load_sidecar(p))
+            data = load_sidecar(p)
+            merged.update(data)
+            for key in data:
+                key_sources[key] = p
+            files.append(p)
             last_source = p
-    if stem:
+    p = stem_file
+    if p is None and stem:
         p = file_dir / f"{stem}.pha.yaml"
-        if p.is_file():
-            merged.update(load_sidecar(p))
-            last_source = p
-    return sidecar_from_dict(merged, last_source)
+    if p is not None and Path(p).is_file():
+        p = Path(p)
+        data = load_sidecar(p)
+        merged.update(data)
+        for key in data:
+            key_sources[key] = p
+        files.append(p)
+        last_source = p
+    return sidecar_from_dict(merged, last_source, key_sources=key_sources, files=files)
 
 
-def sidecar_from_dict(data: dict, source: Path | None = None) -> Sidecar:
+def sidecar_from_dict(data: dict, source: Path | None = None,
+                      key_sources: dict[str, Path] | None = None,
+                      files: list[Path] | None = None) -> Sidecar:
     """Build a Sidecar from a (merged) dict. `data` must already be schema-valid
     or empty."""
-    sc = Sidecar(source=source)
+    sc = Sidecar(source=source, key_sources=dict(key_sources or {}),
+                 files=list(files or []))
     if "palaeographer" in data and data["palaeographer"] is not None:
         sc.palaeographer = _normalize_stage(data["palaeographer"])
     if "editor" in data:
@@ -234,7 +262,7 @@ def effective_reading(cfg, sidecar: Sidecar | None) -> tuple[int, int, int]:
     The reading copy is what `pha serve` and the PHA view plugin show; it is
     reduced from the render resolution once a page no longer has to be read by a
     model. It never exceeds the render resolution (a collection rendered at
-    72 dpi is not enlarged to 100), and `render.reading_dpi: 0`/`null` in the
+    72 dpi is not enlarged), and `render.reading_dpi: 0`/`null` in the
     sidecar (or `extraction.reading_dpi: 0` in config.yaml) disables the
     reduction, keeping full-resolution images.
     """
@@ -248,59 +276,80 @@ def effective_reading(cfg, sidecar: Sidecar | None) -> tuple[int, int, int]:
 
 
 def resolve_stages(cfg, sel_dir: Path, stem: str | None = None,
-                   sidecar_stem: str | None = None) -> dict:
+                   sidecar_stem: str | None = None,
+                   stem_file: Path | None = None) -> dict:
     """Resolve a document/collection's effective processing.
 
     A `pha.yaml` sidecar (nearest-wins up the directory chain) takes precedence
     over the legacy `palaeographer` / `editor` selection files. `stem` names the
     document (used by the legacy resolvers); `sidecar_stem` names a
     `<stem>.pha.yaml` next to the document (None for a collection directory).
+    `stem_file` overrides where that document-specific sidecar is read from (a
+    move resolves the route at the destination before the file has moved).
 
     Returns the resolved palaeographer and editor — each with its model and the
     file the choice came from — plus the prompt and its source. This is the
     shape `pha config` and the MCP `pha_collection_config` tool expose.
+    Provenance is per top-level key: `key_sources` says which sidecar file set
+    `palaeographer`/`editor`/`encoders`/`render`, because one document can
+    inherit one key from an ancestor and set another locally.
     """
     from .extract import resolve_editor_id, resolve_palaeographer_id, resolve_prompt
 
     sc = resolve_sidecar(cfg.dropbox, sel_dir,
-                         stem=(stem if sidecar_stem is None else sidecar_stem))
+                         stem=(stem if sidecar_stem is None else sidecar_stem),
+                         stem_file=stem_file)
+    key_sources = {k: str(v) for k, v in (sc.key_sources or {}).items()}
     pal_override = None
     if sc.palaeographer:
-        pal_id, pal_src = sc.palaeographer.rules, f"{sc.source} (pha.yaml)"
+        pal_id, pal_src = sc.palaeographer.rules, f"{sc.key_sources.get('palaeographer')} (pha.yaml)"
         pal_override = sc.palaeographer.model
     else:
         pal_id, pal_src = resolve_palaeographer_id(stem, sel_dir, cfg.dropbox)
     ed_override = None
     if sc.editor_set:
         ed_id = sc.editor.rules if sc.editor else None
-        ed_src = str(sc.source) if sc.source else None
+        ed_src = str(sc.key_sources.get("editor") or sc.source) if sc.source else None
         ed_override = sc.editor.model if sc.editor else None
     else:
         ed_id, ed_src = resolve_editor_id(stem, sel_dir, cfg.dropbox)
     prompt_txt, prompt_src = resolve_prompt(stem, sel_dir, cfg.dropbox, cfg.prompts)
     # Encoders: a pha.yaml `encoders:` list wins (rules + model, run in page
-    # order); otherwise the collection's encoders/ files are discovered next to
-    # the documents. Either way the answer is "what actually runs".
+    # order). Otherwise only a `<stem>.encoder.*` file placed beside the
+    # document applies: encoders belong to a structure and a work's
+    # pagination, so nothing is inherited and a folder's `encoders/` is a
+    # library that runs only when NAMED. Either way the answer is "what
+    # actually runs".
+    #
+    # `is not None` (not truthiness): `encoders: []` is the explicit "none",
+    # and it must win over discovery exactly as `pha encode` already treats it
+    # (`ingest._encoder_specs_for_document`). Testing truthiness here made
+    # `pha config` report the inherited encoders that `pha encode` skips.
     from .extract import encoder_file_named, encoder_files_for
 
     encoders: list[dict] = []
-    if sc.encoders:
+    enc_yaml = key_sources.get("encoders")
+    if sc.encoders is not None:
         for spec in sc.encoders:
             f = encoder_file_named(spec.rules, sel_dir, cfg.dropbox)
             e = cfg.encoder_from_file(f) if f else None
             encoders.append({
                 "id": spec.rules, "model": spec.model,
+                "model_ref": spec.model,
                 "path": str(f) if f else None,
                 "pages": (e.pages if e else None),
                 "source": (f"{sc.source} (pha.yaml)" if sc.source else "pha.yaml"),
+                "source_file": enc_yaml,
             })
     else:
         for f in encoder_files_for(stem or "", sel_dir, cfg.dropbox):
             e = cfg.encoder_from_file(f)
             encoders.append({
                 "id": f.stem, "model": (e.model if e else None),
+                "model_ref": (e.model_ref if e else None),
                 "path": str(f), "source": "directory",
                 "pages": (e.pages if e else None),
+                "source_file": str(f),
             })
     # An unknown id in pha.yaml (a typo, or a definition file that was removed) is
     # reported as a problem instead of raising — the view shows the misconfiguration
@@ -333,14 +382,21 @@ def resolve_stages(cfg, sel_dir: Path, stem: str | None = None,
         "palaeographer": {"id": (pal.id if pal else pal_id),
                           "model": (pal.model if pal else None),
                           "model_ref": (pal.model_ref if pal else None),
-                          "source": pal_src},
+                          "source": pal_src,
+                          "source_file": key_sources.get("palaeographer")},
         "editor": {"id": ed_id,
                    "model": (ed.model if ed else None),
                    "model_ref": (ed.model_ref if ed else None),
-                   "source": ed_src},
+                   "source": ed_src,
+                   "source_file": key_sources.get("editor")},
         "prompt_source": prompt_src,
         "prompt": (prompt_txt or ""),
         "encoders": encoders,
         "problems": problems,
+        # Provenance: every sidecar that contributed (root first) and the file
+        # behind each top-level key. A document with no pha.yaml in its chain
+        # has an empty map and is configured by legacy files / defaults.
+        "sidecar_files": [str(p) for p in (sc.files or [])],
+        "key_sources": key_sources,
         "sidecar": sc,
     }

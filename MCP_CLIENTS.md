@@ -20,7 +20,7 @@ processed (palaeographer / editor / encoder).
 | `pha_remove_document(document_id, mode, dry_run, force)` | remove ONE document: `mode="bin"` (default) moves its dropbox payload + library folder to the archive bin and clears the index (reversible); `"purge"` deletes the files for good; `"keep-files"` clears only the index |
 | `pha_bin_list()` | list the reversible removals parked in `<archive>/bin/` (batch id, documents, paths) |
 | `pha_bin_restore(batch, document_ids, dry_run, force)` | move one bin batch's files back to their original locations; the DB row is not resurrected, so run `pha_scan_now()` afterwards |
-| `pha_move_document(document_id, dest, dry_run, force)` | move a processed document to another dropbox directory IN PLACE (same id; pages/chunks/edits/records/renders survive) instead of making the next scan re-extract it |
+| `pha_move_document(document_id, dest, dry_run, force, carry_config)` | move a processed document to another dropbox directory IN PLACE (same id; pages/chunks/edits/records/renders survive) instead of making the next scan re-extract it. Refused if the destination would resolve a different processing route; `carry_config=true` pins the current route in a `<stem>.pha.yaml` beside it, `force=true` accepts the change |
 | `pha_palaeographers()` | list configured vision (palaeographer) models and the active default |
 | `pha_editors()` | list configured text (editor) models |
 | `pha_encoders(document_relpath)` | list the encoder files that apply to a document |

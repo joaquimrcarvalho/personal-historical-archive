@@ -5,6 +5,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+from . import vector_state
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1003,6 +1005,7 @@ def clear_page_edits(conn: sqlite3.Connection, doc_id: int, editor: str) -> None
 # --------------------------------------------------------------------------- chunks
 
 def clear_chunks(conn: sqlite3.Connection, doc_id: int) -> None:
+    vector_state.mark_dirty(conn)
     _write(
         conn,
         "DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE document_id = ?)",
@@ -1015,6 +1018,7 @@ def clear_chunks_for_pages(conn: sqlite3.Connection, doc_id: int, page_ids) -> N
     """Drop the chunks of JUST these pages — the page-scoped counterpart of
     `clear_chunks`, used by `pha reindex --doc N --page P` so the document's
     other pages keep their rows, their vectors and their ids untouched."""
+    vector_state.mark_dirty(conn)
     page_ids = list(page_ids)
     if not page_ids:
         return
@@ -1084,6 +1088,7 @@ def add_chunk(
     variant: str = "raw",
     embed_model: str | None = None,
 ) -> None:
+    vector_state.mark_dirty(conn)
     cur = _write(
         conn,
         "INSERT INTO chunks (document_id, page_id, chunk_no, text, embedding, variant, embed_model) "
@@ -1112,6 +1117,36 @@ def chunk_stats(conn: sqlite3.Connection, doc_id: int | None = None) -> dict:
         "SELECT document_id, COUNT(*) e FROM chunks" + where
         + (" AND " if where else " WHERE ") + "embedding IS NOT NULL GROUP BY document_id", params)}
     return {d: {"chunks": n, "embedded": embedded.get(d, 0)} for d, n in totals.items()}
+
+
+def chunk_ids_in_collection(conn: sqlite3.Connection, collection: str | None) -> set[int]:
+    """Chunk ids under a collection/dir — the mask a cached vector search needs.
+
+    The cache holds every vector in one matrix, so a collection-scoped query
+    cannot ask the database to restrict the scan; it intersects the cache with
+    these ids instead.
+    """
+    clause, params = _dir_clause(collection)
+    if not clause:
+        return {row[0] for row in conn.execute(
+            "SELECT id FROM chunks WHERE embedding IS NOT NULL")}
+    sql = ("SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id "
+           "WHERE c.embedding IS NOT NULL" + clause)
+    return {row[0] for row in conn.execute(sql, params)}
+
+
+def record_rows_by_ids(conn: sqlite3.Connection, record_ids: list[int]) -> dict[int, sqlite3.Row]:
+    """The decoration rows for record ids a cached search chose."""
+    if not record_ids:
+        return {}
+    marks = ",".join("?" * len(record_ids))
+    sql = ("SELECT re.record_id, re.embedding, r.document_id, r.encoder, "
+           "r.kind AS record_kind, r.source, r.data, d.filename, d.dir_path "
+           "FROM record_embeddings re "
+           "JOIN records r ON r.id = re.record_id "
+           "JOIN documents d ON d.id = r.document_id "
+           f"WHERE re.record_id IN ({marks})")
+    return {row["record_id"]: row for row in conn.execute(sql, list(record_ids))}
 
 
 def all_embeddings(
@@ -1148,7 +1183,8 @@ def _has_index(conn: sqlite3.Connection, name: str) -> bool:
     ).fetchone() is not None
 
 
-def embedding_model_counts(conn: sqlite3.Connection) -> list[dict]:
+def embedding_model_counts(conn: sqlite3.Connection,
+                            with_documents: bool = True) -> list[dict]:
     """Stored chunk vectors grouped by the model that produced them.
 
     Needs `idx_chunks_embed_model`: without it this visits every row of the
@@ -1160,13 +1196,22 @@ def embedding_model_counts(conn: sqlite3.Connection) -> list[dict]:
     """
     if not _has_index(conn, "idx_chunks_embed_model"):
         return []
+    # `COUNT(DISTINCT document_id)` cannot be answered from the embed_model
+    # index (document_id is not in it), so it scans the blob-bearing table. A
+    # search only needs the per-model CHUNK split, and paying that scan on every
+    # semantic query cost 72 s on a 529k-chunk archive for the answer "nothing
+    # is stale", so callers that do not report documents turn it off.
+    documents = (", COUNT(DISTINCT document_id) AS documents"
+                 if with_documents else "")
     rows = conn.execute(
-        "SELECT IFNULL(embed_model, '') AS model, COUNT(*) AS chunks, "
-        "COUNT(DISTINCT document_id) AS documents FROM chunks "
-        "WHERE embedding IS NOT NULL GROUP BY embed_model ORDER BY chunks DESC"
+        "SELECT IFNULL(embed_model, '') AS model, COUNT(*) AS chunks"
+        + documents +
+        " FROM chunks WHERE embedding IS NOT NULL GROUP BY embed_model "
+        "ORDER BY chunks DESC"
     ).fetchall()
     return [{"model": r["model"] or None, "chunks": r["chunks"],
-             "documents": r["documents"]} for r in rows]
+             "documents": (r["documents"] if with_documents else None)}
+            for r in rows]
 
 
 def stale_embedding_stats(conn: sqlite3.Connection,
@@ -1179,20 +1224,29 @@ def stale_embedding_stats(conn: sqlite3.Connection,
     a document that is itself split across two models). Zeros when the model
     index is absent (see `embedding_model_counts`).
     """
-    counts = embedding_model_counts(conn)
+    counts = embedding_model_counts(conn, with_documents=False)
     if not counts:
         return {"chunks": 0, "documents": 0, "models": []}
-    row = conn.execute(
-        "SELECT COUNT(*) AS chunks, COUNT(DISTINCT document_id) AS documents "
-        "FROM chunks WHERE embedding IS NOT NULL AND IFNULL(embed_model, '') != ?",
-        (embed_model or "",),
-    ).fetchone()
+    current = embed_model or ""
     models = [
         (r["model"] or None, r["chunks"])
         for r in counts
-        if (r["model"] or "") != (embed_model or "")
+        if (r["model"] or "") != current
     ]
-    return {"chunks": row["chunks"], "documents": row["documents"],
+    other_chunks = sum(n for _m, n in models)
+    if not other_chunks:
+        # The common case: the whole index is one model's. Derive it from the
+        # per-model counts (a covering index scan) and stop — the COUNT(DISTINCT
+        # document_id) below is a full scan of the blob-bearing chunks table,
+        # measured at 72 s on a 529k-chunk archive, and it was being paid on
+        # EVERY semantic query just to say "nothing is stale".
+        return {"chunks": 0, "documents": 0, "models": []}
+    row = conn.execute(
+        "SELECT COUNT(DISTINCT document_id) AS documents "
+        "FROM chunks WHERE embedding IS NOT NULL AND IFNULL(embed_model, '') != ?",
+        (current,),
+    ).fetchone()
+    return {"chunks": other_chunks, "documents": row["documents"],
             "models": models}
 
 
@@ -1367,6 +1421,7 @@ def record_embeddings_exist(conn: sqlite3.Connection) -> bool:
 def set_record_embedding(conn: sqlite3.Connection, record_id: int,
                          embedding: bytes, embed_model: str | None) -> None:
     import time as _t
+    vector_state.mark_dirty(conn)
 
     _write(
         conn,
@@ -1380,6 +1435,7 @@ def set_record_embedding(conn: sqlite3.Connection, record_id: int,
 
 
 def clear_record_embeddings(conn: sqlite3.Connection, doc_id: int) -> None:
+    vector_state.mark_dirty(conn)
     conn.execute(
         "DELETE FROM record_embeddings WHERE record_id IN "
         "(SELECT id FROM records WHERE document_id = ?)",
@@ -2076,6 +2132,7 @@ def set_note_embedding(conn: sqlite3.Connection, note_id: int, embedding: bytes,
 
 def replace_note_chunks(conn: sqlite3.Connection, note_id: int,
                         chunks: list[tuple[int, str, bytes | None, str | None]]) -> int:
+    vector_state.mark_dirty(conn)
     """Replace a note's chunk rows with `(chunk_no, text, embedding, model)`.
 
     Empty `chunks` clears them, which is what a note whose text changed but

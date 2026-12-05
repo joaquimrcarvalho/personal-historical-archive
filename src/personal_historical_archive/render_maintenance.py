@@ -27,11 +27,34 @@ from .config import Config
 from .extract import is_supported
 from .sidecar import effective_reading, effective_render, resolve_sidecar
 
-# Rough share of a full-resolution page image that SURVIVES a 100-dpi reduction:
-# a 350-page sample across 68 documents of this archive measured 0.28 of the
-# bytes (72% freed). Used only for the "about Y GiB" lines; the exact figure per
-# document comes from `pha render --downscale --dry-run`.
-READING_SIZE_SHARE = 0.30
+# How many bytes a page keeps when its pixels are reduced to a target size.
+# Measured on this archive (350 sampled pages): a 100-dpi copy keeps 0.28 of the
+# model-resolution bytes, a 200-dpi copy 0.63 — close to (target_px/current_px)
+# ** 1.1. Used only for the "about Y GiB" lines; the exact figure per document
+# comes from `pha render --downscale --dry-run`.
+SIZE_EXPONENT = 1.1
+
+
+def surviving_share(state: dict, reading_dpi: int, max_px: int = 0) -> float | None:
+    """Estimated fraction of the bytes a folder keeps at `reading_dpi`.
+
+    Per page, from the recorded points and pixels: a page whose model
+    resolution was capped barely shrinks at 200 dpi (a capped A4 is 2500 px and
+    its 200-dpi copy 2339), while a small octavo drops a third. Averaging the
+    per-page ratio keeps the estimate honest across a collection; `None` when
+    the folder has no recorded page to compute from."""
+    shares = []
+    for entry in (state.get("pages") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        pt = float(entry.get("pt") or 0)
+        px = int(entry.get("px") or 0)
+        if pt <= 0 or px <= 0:
+            continue
+        target = render_cache.target_px(pt, reading_dpi, max_px)
+        if target < px:
+            shares.append((target / px) ** SIZE_EXPONENT)
+    return (sum(shares) / len(shares)) if shares else None
 
 
 def doc_sidecar(cfg: Config, path: Path):
@@ -213,6 +236,7 @@ def _summarise(cfg: Config, conn, sizes: bool = True) -> dict:
     buckets: dict[str, dict] = {}
     candidates = 0
     candidate_bytes = 0
+    candidate_saved = 0
     candidate_exact = True
     images = 0
     total_bytes = 0
@@ -226,8 +250,9 @@ def _summarise(cfg: Config, conn, sizes: bool = True) -> dict:
             sidecar = sidecars[path.parent]
         else:
             sidecar = sidecars[path.parent] = doc_sidecar(cfg, path)
-        render_dpi = int(effective_render(cfg, sidecar)[0])
-        read_dpi = int(effective_reading(cfg, sidecar)[0])
+        render_dpi, _render_max, _q = effective_render(cfg, sidecar)
+        read_dpi, read_max, _rq = effective_reading(cfg, sidecar)
+        render_dpi = int(render_dpi); read_dpi = int(read_dpi)
         reducible = read_dpi > 0 and read_dpi < render_dpi
         if rdir is None or not rdir.is_dir():
             bucket = "no images"
@@ -242,17 +267,19 @@ def _summarise(cfg: Config, conn, sizes: bool = True) -> dict:
             else:
                 n_images = 0
                 size = int(state.get("bytes") or 0)
-            state_name = render_cache.doc_state(
-                state, int(doc["page_count"] or n_images or len(state.get("pages") or {})),
-                read_dpi)
+            # Classify by the PAGES' resolution, not by coverage: a folder
+            # missing a page record is still "at the reading resolution" if
+            # every recorded page is at or below it.
+            pages = [e for e in (state.get("pages") or {}).values()
+                     if isinstance(e, dict)]
             if not reducible:
                 bucket = "reduction off"
-            elif state_name == "reading":
-                bucket = "reading copy"
-            elif state_name in ("full", "mixed", "partial"):
+            elif not pages:
+                bucket = "untracked"
+            elif any(int(e.get("dpi") or 0) > read_dpi for e in pages):
                 bucket = "above reading"
             else:
-                bucket = "untracked"
+                bucket = "reading copy"
         images += n_images
         total_bytes += size
         b = buckets.setdefault(bucket, {"docs": 0, "bytes": 0})
@@ -261,16 +288,28 @@ def _summarise(cfg: Config, conn, sizes: bool = True) -> dict:
         if reducible and bucket in ("above reading", "untracked"):
             candidates += 1
             candidate_bytes += size
-            if bucket == "untracked" or size <= 0:
+            share = None
+            if bucket != "untracked":
+                share = surviving_share(state, read_dpi, read_max)
+            if share is None or size <= 0:
                 candidate_exact = False
+            else:
+                candidate_saved += int(size * (1.0 - share))
     return {"buckets": buckets, "documents": len(docs), "images": images,
             "bytes": total_bytes, "candidates": candidates,
             "candidate_bytes": candidate_bytes,
+            "candidate_saved": candidate_saved,
             "candidate_bytes_exact": candidate_exact}
 
 
 def _gib(n: int | float) -> str:
     return f"{n / 2**30:.1f} GiB"
+
+
+def _freed(n: int | float) -> str:
+    """A saving, worded honestly when it rounds below a tenth of a GiB."""
+    v = n / 2**30
+    return "less than 0.1 GiB" if 0 < v < 0.05 else _gib(n)
 
 
 def status_report(cfg: Config, conn) -> str:
@@ -287,7 +326,7 @@ def status_report(cfg: Config, conn) -> str:
         "reading copy": "at the reading resolution",
         "above reading": "ABOVE the reading resolution",
         "untracked": "no .render.json (state unknown)",
-        "reduction off": "reduction disabled",
+        "reduction off": "no reduction applicable",
         "no images": "no page images",
     }
     for key in order:
@@ -297,11 +336,13 @@ def status_report(cfg: Config, conn) -> str:
         lines.append(f"  {labels[key]:34} {b['docs']:4} doc(s)  {_gib(b['bytes']):>10}")
     lines.append(f"free disk: {_gib(free)}")
     if s["candidates"]:
-        est = s["candidate_bytes"] * (1.0 - READING_SIZE_SHARE)
-        lines.append(
-            f"`pha render --downscale --all` would reduce {s['candidates']} document(s) "
-            f"({_gib(s['candidate_bytes'])}); roughly {_gib(est)} freed — run with "
-            f"--dry-run for the exact figure")
+        line = (f"`pha render --downscale --all` would reduce {s['candidates']} "
+                f"document(s) ({_gib(s['candidate_bytes'])})")
+        if s["candidate_saved"] > 0:
+            line += f"; roughly {_freed(s['candidate_saved'])} freed"
+        if not s["candidate_bytes_exact"]:
+            line += " — some folders have no recorded pages, so the saving is not estimated"
+        lines.append(line + " — run with --dry-run for the exact figure")
     else:
         lines.append("every document with a reduction configured is already at its "
                      "reading resolution")
@@ -330,11 +371,11 @@ def space_hint(cfg: Config, conn=None) -> str | None:
             conn.close()
     if not s["candidates"]:
         return None
-    if s["candidate_bytes_exact"] and s["candidate_bytes"] > 0:
-        est = s["candidate_bytes"] * (1.0 - READING_SIZE_SHARE)
+    if s["candidate_bytes_exact"] and s["candidate_saved"] > 0:
         return (f"disk: {_gib(free)} free; {s['candidates']} document(s) still hold "
                 f"full-resolution page images ({_gib(s['candidate_bytes'])}) — "
-                f"`pha render --downscale --all` would free about {_gib(est)}")
+                f"`pha render --downscale --all` would free about "
+                f"{_freed(s['candidate_saved'])}")
     return (f"disk: {_gib(free)} free; {s['candidates']} document(s) still hold "
             f"full-resolution page images — `pha render --status` sizes them and "
             f"`pha render --downscale --all` reduces them to the reading resolution")

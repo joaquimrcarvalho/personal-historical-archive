@@ -208,7 +208,10 @@ cheaper model than the reader.
 ### Encoders (the record-making instructions and scripts)
 
 Encoder files live **beside the documents they describe**, in the collection's
-own `encoders/` folder, one per structure type. Each encoder may be
+own `encoders/` folder, one per structure type. That folder is a library: an
+encoder runs only when a `pha.yaml` `encoders:` list names it (or a
+`<stem>.encoder.md` sits beside the document) — they are structure-specific and
+are not applied to sibling works by inheritance. Each encoder may be
 accompanied by two optional companion files:
 
 | File | Role |

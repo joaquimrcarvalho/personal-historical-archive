@@ -5,6 +5,8 @@ from pathlib import Path
 from personal_historical_archive.extract import (
     _split_entities,
     compose_prompts,
+    encoder_file_named,
+    encoder_files_for,
     format_notes,
     render_document,
     resolve_editor_id,
@@ -137,3 +139,39 @@ def test_resolve_editor_and_encoder(tmp_path):
     assert ed == "modern-portuguese"
     enc, _ = resolve_encoder_id("doc", coll, dropbox)
     assert enc == "letters"
+
+
+def test_folder_encoders_never_run_without_being_named(tmp_path):
+    """A folder's `encoders/` is a LIBRARY, not a default.
+
+    Encoders are written for a structure (a catalogue of people, a serial of
+    letters) and for one work's pagination: nothing runs until a `pha.yaml`
+    `encoders:` list names it. Auto-discovery is what made
+    `reference-works/encoders/rodrigues-1935` run on every narrative work below
+    `reference-works/` — and on the unrelated loose documents beside it.
+    """
+    dropbox = tmp_path / "dropbox"
+    coll = dropbox / "collections/reference-works"
+    work = coll / "some-history"
+    work.mkdir(parents=True)
+    (coll / "encoders").mkdir(parents=True)
+    (coll / "encoders/rodrigues-1935.md").write_text("---\n---\nTable.\n",
+                                                      encoding="utf-8")
+    (work / "encoders").mkdir()
+    (work / "encoders/tables.md").write_text("---\n---\nTable.\n", encoding="utf-8")
+
+    # neither the work folder nor the collection folder attaches an encoder
+    assert encoder_files_for("book", work, dropbox) == []
+    assert encoder_files_for("book", coll, dropbox) == []
+    # explicit naming reaches the definition (nearest first), which is the opt-in
+    assert encoder_file_named("tables", work, dropbox) == work / "encoders/tables.md"
+    assert encoder_file_named("rodrigues-1935", work, dropbox) == \
+        coll / "encoders/rodrigues-1935.md"
+
+
+def test_encoder_sidecar_beside_the_document_is_discovered(tmp_path):
+    work = tmp_path / "dropbox/collections/COLX"
+    work.mkdir(parents=True)
+    (work / "vol.encoder.md").write_text("---\n---\nTable.\n", encoding="utf-8")
+    assert [f.name for f in encoder_files_for("vol", work, tmp_path / "dropbox")] == \
+        ["vol.encoder.md"]

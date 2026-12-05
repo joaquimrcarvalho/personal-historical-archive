@@ -50,6 +50,7 @@ from pathlib import Path
 
 from . import addresses, db
 from .extract import (
+    encoder_file_named,
     encoder_files_for,
     is_supported,
     resolve_editor_id,
@@ -298,17 +299,31 @@ def export_bundle(
                 if scp.is_file() and scp.is_relative_to(cfg.dropbox) and scp not in copied:
                     _copy2(scp, bdrop / scp.relative_to(cfg.dropbox))
                     copied.add(scp)
-            # encoder definitions live next to the sources: copy the encoders
-            # directory that holds each resolved definition (covers the def,
-            # its .prompt.md/.langextract.md companions and any others).
-            enc_files = encoder_files_for(stem, fdir, cfg.dropbox)
-            for enc in enc_files:
-                enc_dir = enc.parent
+            # Encoder definitions for this document: the per-document
+            # `<stem>.encoder.*` attachment, plus every id named explicitly in
+            # the sidecar — naming is the opt-in, and it may point at an
+            # ancestor `encoders/` folder. That definition must travel or the
+            # worker cannot run the stage the sidecar configures.
+            def _ship_encoder_dir(defn: Path) -> None:
+                enc_dir = defn.parent
                 if enc_dir.is_relative_to(cfg.dropbox) and enc_dir not in copied:
                     rel_enc = enc_dir.relative_to(cfg.dropbox)
                     _copy_tree(enc_dir, bdrop / rel_enc)
                     copied.add(enc_dir)
                     copied.update(enc_dir.rglob("*"))
+
+            enc_files: list[Path] = list(encoder_files_for(stem, fdir, cfg.dropbox))
+            try:
+                esc = resolve_sidecar(cfg.dropbox, fdir,
+                                      stem=(None if src.is_dir() else src.stem))
+            except Exception:  # noqa: BLE001 - a broken sidecar must not abort a bundle
+                esc = None
+            for spec in (getattr(esc, "encoders", None) or []):
+                ef = encoder_file_named(spec.rules, fdir, cfg.dropbox)
+                if ef is not None and ef not in enc_files:
+                    enc_files.append(ef)
+            for enc in enc_files:
+                _ship_encoder_dir(enc)
             # the resolved prompt file, when it lives in the dropbox
             prompt_src = row["prompt_source"]
             if prompt_src and not prompt_src.startswith("builtin"):

@@ -27,6 +27,16 @@ shell -- makes the next scan see an unregistered path, insert a NEW document,
 and re-extract every page; here the id, pages, chunks, edits, records and
 render cache all survive, and only `path`/`dir_path` (and a moved bibliography
 sidecar) change.
+
+What a move can still change is the EFFECTIVE ROUTE of the NEXT pass: the
+palaeographer/editor/encoders/render settings come from `pha.yaml` sidecars and
+`encoders/` folders up the directory chain, so leaving a collection can drop an
+inherited configuration (and entering one can add it). `move_document` resolves
+the route before and after and REFUSES a move that would change it, unless
+`--carry-config` pins the current route in a `<stem>.pha.yaml` beside the
+document (copying the encoder definitions it needs) or `--force` accepts the
+change. A document's own `<stem>.pha.yaml` always travels; a folder-level
+`pha.yaml`/`encoders/` never does, because siblings still use it.
 """
 from __future__ import annotations
 
@@ -34,6 +44,8 @@ import json
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+
+import yaml
 
 from . import bibliography, db
 from .config import Config
@@ -563,15 +575,192 @@ def resolve_dest_dir(cfg: Config, dest) -> Path:
     return p
 
 
+# --------------------------------------------------------------------------- route
+
+def _filters_to_yaml(specs) -> list:
+    """A filter chain as pha.yaml writes it: a bare id, or {name, params}."""
+    out: list = []
+    for f in specs or []:
+        params = dict(getattr(f, "params", None) or {})
+        out.append(f.name if not params else {"name": f.name, "params": params})
+    return out
+
+
+def _stage_to_yaml(entry, spec) -> dict | None:
+    """One resolved stage (palaeographer/editor) in pha.yaml shape."""
+    if not entry or not entry.get("id"):
+        return None
+    out = {"rules": entry["id"], "model": entry.get("model_ref") or entry.get("model")}
+    if spec is not None:
+        if spec.pre:
+            out["pre"] = _filters_to_yaml(spec.pre)
+        if spec.post:
+            out["post"] = _filters_to_yaml(spec.post)
+    return out
+
+
+def route_for(cfg: Config, sel_dir: Path, stem: str | None,
+              stem_file: Path | None = None) -> dict:
+    """The effective processing route a document WOULD get at `sel_dir`.
+
+    Values, not provenance: two locations with the same values are the same
+    route even when different sidecar files supply them. An encoder's `path`
+    is kept for copying its definition but excluded from the comparison (it
+    necessarily changes with the location).
+    """
+    from .sidecar import resolve_stages
+
+    res = resolve_stages(cfg, sel_dir, stem=stem, stem_file=stem_file)
+    sc = res["sidecar"]
+    encoders = []
+    for e in res["encoders"]:
+        model = e.get("model_ref") or e.get("model") or None
+        if not model and e.get("path"):
+            # A collection-local encoder file usually carries no `model:`; the
+            # run binds the global default (config.resolve_model). Record THAT
+            # id so the route can be pinned to an explicit model.
+            try:
+                enc = cfg.encoder_from_file(Path(e["path"]))
+                if enc is not None:
+                    model = cfg.resolve_model(enc).model_ref or None
+            except (KeyError, OSError):
+                model = None
+        encoders.append({"rules": e["id"], "model": model, "path": e.get("path")})
+    return {
+        "palaeographer": _stage_to_yaml(res["palaeographer"], sc.palaeographer),
+        "editor": _stage_to_yaml(res["editor"], sc.editor),
+        "encoders": encoders,
+        "render": dict(sc.render or {}),
+        "problems": list(res["problems"]),
+    }
+
+
+def _fmt_stage(stage) -> str:
+    if not stage:
+        return "none"
+    bits = [stage.get("rules") or "?"]
+    if stage.get("model"):
+        bits.append(f"@ {stage['model']}")
+    for key in ("pre", "post"):
+        if stage.get(key):
+            bits.append(f"{key}={stage[key]}")
+    return " ".join(bits)
+
+
+def route_diff(before: dict, after: dict) -> list[str]:
+    """One readable line for every effective value a move would change."""
+    lines: list[str] = []
+    for key in ("palaeographer", "editor"):
+        if before.get(key) != after.get(key):
+            lines.append(f"{key}: {_fmt_stage(before.get(key))} -> {_fmt_stage(after.get(key))}")
+    b_enc = [(e["rules"], e.get("model")) for e in before.get("encoders") or []]
+    a_enc = [(e["rules"], e.get("model")) for e in after.get("encoders") or []]
+    if [x[0] for x in b_enc] != [x[0] for x in a_enc]:
+        lines.append(f"encoders: {[x[0] for x in b_enc] or '(none)'} -> "
+                     f"{[x[0] for x in a_enc] or '(none)'}")
+    elif b_enc != a_enc:
+        lines.append(f"encoders (models): {b_enc} -> {a_enc}")
+    if (before.get("render") or {}) != (after.get("render") or {}):
+        lines.append(f"render: {before.get('render') or '(defaults)'} -> "
+                     f"{after.get('render') or '(defaults)'}")
+    return lines
+
+
+def pin_payload(route: dict) -> dict | None:
+    """The `<stem>.pha.yaml` body that reproduces `route`, or None when the
+    route cannot be expressed there (no palaeographer, or an encoder with no
+    resolvable model)."""
+    if not route.get("palaeographer"):
+        return None
+    encs = route.get("encoders") or []
+    if any(not e.get("model") for e in encs):
+        return None
+    payload: dict = {"palaeographer": dict(route["palaeographer"]),
+                     "editor": route.get("editor")}
+    payload["encoders"] = [{"rules": e["rules"], "model": e["model"]} for e in encs]
+    if route.get("render"):
+        payload["render"] = dict(route["render"])
+    return payload
+
+
+def _write_route_pin(path: Path, payload: dict, note: str) -> list[str]:
+    """Pin the keys `path` does not already set, leaving hand-written keys alone.
+
+    Only the MISSING top-level keys are appended, so an existing
+    `<stem>.pha.yaml` keeps its comments and values; the keys it does not
+    mention are inherited, and inheritance is exactly what a move can change.
+    """
+    existing: dict = {}
+    if path.is_file():
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            existing = loaded if isinstance(loaded, dict) else {}
+        except (OSError, yaml.YAMLError):
+            existing = {}
+    missing = {k: v for k, v in payload.items() if k not in existing}
+    if not missing:
+        return []
+    body = yaml.safe_dump(missing, sort_keys=False, default_flow_style=False,
+                          allow_unicode=True)
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+        if not text.endswith("\n"):
+            text += "\n"
+        path.write_text(text + f"\n# {note}\n" + body, encoding="utf-8")
+    else:
+        header = f"# {note}\n"
+        try:
+            from .migrate import _SCHEMA_MODELINE
+
+            header = _SCHEMA_MODELINE + "\n" + header
+        except Exception:  # noqa: BLE001 - a missing modeline must not block a move
+            pass
+        path.write_text(header + body, encoding="utf-8")
+    return sorted(missing)
+
+
+def encoder_copies_for(cfg: Config, route: dict, dest_dir: Path) -> tuple[list, list]:
+    """Definition files a pinned route needs at the destination, plus the
+    encoder ids whose definition could not be found anywhere."""
+    from .extract import encoder_file_named
+
+    copies: list[tuple[Path, Path]] = []
+    missing: list[str] = []
+    enc_dir = dest_dir / "encoders"
+    for e in route.get("encoders") or []:
+        if encoder_file_named(e["rules"], dest_dir, cfg.dropbox) is not None:
+            continue        # already resolvable at the destination
+        src = Path(e["path"]) if e.get("path") else None
+        if src is None or not src.is_file():
+            missing.append(e["rules"])
+            continue
+        copies.append((src, enc_dir / src.name))
+        for kind in ("prompt", "langextract"):
+            companion = src.with_name(f"{src.stem}.{kind}.md")
+            if companion.is_file():
+                copies.append((companion, enc_dir / companion.name))
+    return copies, missing
+
+
+# --------------------------------------------------------------------------- move
+
 def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
-                  force: bool = False) -> dict:
+                  force: bool = False, carry_config: bool = False) -> dict:
     """Move one processed document to another dropbox directory, in place.
 
-    Filesystem: the source (file or image-directory), its bibliographic sidecars
-    and its library folder move together. Database: the SAME row is rewritten
-    (id, pages, chunks, edits, records and the sha-keyed render cache survive),
-    so a later scan sees "unchanged" instead of a new document. `updated_at` is
-    deliberately preserved (a move is not a re-process).
+    Filesystem: the source (file or image-directory), its bibliographic sidecars,
+    its own `<stem>.pha.yaml` and its library folder move together. Database: the
+    SAME row is rewritten (id, pages, chunks, edits, records and the sha-keyed
+    render cache survive), so a later scan sees "unchanged" instead of a new
+    document. `updated_at` is deliberately preserved (a move is not a re-process).
+
+    CONFIG IS NOT JUST FILES NEXT TO THE DOCUMENT. The route that decides the
+    NEXT scan/edit/encode can be inherited from a `pha.yaml` (and `encoders/`)
+    further up the tree, which a move must not steal from the siblings. So the
+    effective route is resolved before and after: if it differs, the move is
+    REFUSED (`--carry-config` pins the current route next to the document,
+    `--force` accepts the change). Already-stored readings, edits and records
+    are never affected — only what a later pass would do.
     """
     old_path = Path(doc["path"])
     old_rel = document_rel_path(cfg, doc)
@@ -612,6 +801,67 @@ def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
     if new_path.exists() and not force:
         raise ManageError(f"destination already exists: {new_path} (pass --force to overwrite)")
 
+    # The route question, BEFORE anything moves: what would the NEXT scan/edit/
+    # encode do at the destination, compared with what it does today? The
+    # document's own `<stem>.pha.yaml` travels, so it is fed to the destination
+    # resolution from its still-current location.
+    is_dir_doc = old_path.is_dir()
+    own_yaml = None if is_dir_doc else old_path.parent / f"{old_path.stem}.pha.yaml"
+    # An image-directory document carries its own sidecar INSIDE it, so it
+    # travels with the directory move and must be fed to the destination check.
+    dir_own_yaml = (old_path / "pha.yaml") if is_dir_doc else None
+    if own_yaml is not None and own_yaml.is_file():
+        after_stem_file: Path | None = own_yaml
+    elif dir_own_yaml is not None and dir_own_yaml.is_file():
+        after_stem_file = dir_own_yaml
+    else:
+        after_stem_file = None
+    before_route = route_for(cfg, old_path if is_dir_doc else old_path.parent,
+                             None if is_dir_doc else old_path.stem)
+    after_route = route_for(
+        cfg, new_path if is_dir_doc else dest_dir,
+        None if is_dir_doc else new_path.stem,
+        stem_file=after_stem_file,
+    )
+    changes = route_diff(before_route, after_route)
+    pin_body: dict | None = None
+    encoder_copies: list[tuple[Path, Path]] = []
+    missing_defs: list[str] = []
+    if changes and carry_config:
+        if is_dir_doc:
+            raise ManageError(
+                "--carry-config is not supported for an image-directory document "
+                "(its sidecar lives inside the directory); pass --force to accept "
+                "the route change"
+            )
+        pin_body = pin_payload(before_route)
+        if pin_body is None:
+            raise ManageError(
+                "the move would change how this document is processed, and the "
+                "current route cannot be pinned automatically:\n  "
+                + "\n  ".join(changes)
+                + "\n  (no palaeographer resolves, or an encoder has no model id)"
+                "\nwrite the route at the destination by hand, or pass --force "
+                "to accept the change"
+            )
+        encoder_copies, missing_defs = encoder_copies_for(cfg, before_route, dest_dir)
+        if missing_defs:
+            raise ManageError(
+                "cannot carry the encoder definition(s) "
+                + ", ".join(repr(n) for n in missing_defs)
+                + ": no file behind them; pass --force to accept the route change"
+            )
+    elif changes and not force:
+        raise ManageError(
+            "the move would change how this document is processed next time:\n  "
+            + "\n  ".join(changes)
+            + "\nThe reading, edits and records already stored are safe; only a "
+              "later `pha scan`/`pha edit`/`pha encode` would follow the "
+              "destination's route."
+              "\n  --carry-config  pin the current route next to the document"
+              "\n  --force         accept the change"
+        )
+
     # Plan the moves. A directory document's sidecar lives inside it, so it is
     # covered by the directory move; a single-file document's sidecars move
     # beside it.
@@ -622,6 +872,11 @@ def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
         if old_path.is_dir() and old_path.resolve() in sc.resolve().parents:
             continue
         pairs.append((sc, new_path.parent / sc.name))
+    # A per-document `<stem>.pha.yaml` belongs to THIS document, not to the
+    # folder it happens to share with siblings: it travels. A folder-level
+    # `pha.yaml` or `encoders/` never does — other documents may still need it.
+    if own_yaml is not None and own_yaml.is_file():
+        pairs.append((own_yaml, dest_dir / own_yaml.name))
 
     old_lib_rel = library_rel_path(doc)
     old_lib = cfg.library / old_lib_rel
@@ -640,6 +895,8 @@ def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
             if not dry_run:
                 _delete_path(d)
 
+    pinned_keys: list[str] = []
+    copied_defs: list[str] = []
     if not dry_run:
         _move_many(pairs)
         db.move_document_path(conn, doc["id"], path=str(new_path),
@@ -654,6 +911,18 @@ def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
                     db.set_bibliography_sidecar_path(conn, doc["id"], str(cand))
                     break
         conn.commit()
+        if pin_body is not None:
+            for src, dst in encoder_copies:
+                if dst.exists():
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                copied_defs.append(dst.name)
+            pinned_keys = _write_route_pin(
+                dest_dir / f"{new_path.stem}.pha.yaml", pin_body,
+                f"pinned by `pha mv` ({datetime.now().strftime('%Y-%m-%d')}): the "
+                f"route this document had before it moved from {old_rel}",
+            )
 
     from .addresses import doc_slug
 
@@ -687,5 +956,16 @@ def move_document(cfg: Config, conn, doc, dest, *, dry_run: bool = False,
         "slug_to": doc_slug(new_rel),
         "files_moved": len(pairs),
         "warning": warn,
+        # The processing route (palaeographer/editor/encoders/render) is what a
+        # later pass would use. `changed` is empty when the move is transparent.
+        "route": {
+            "changed": bool(changes),
+            "changes": changes,
+            "pinned": pinned_keys,
+            "encoders_copied": copied_defs,
+            "pin_path": (str(dest_dir / f"{new_path.stem}.pha.yaml")
+                         if (pinned_keys or (dry_run and pin_body is not None)) else None),
+        },
+        "carried_config": bool(pin_body is not None),
         "dry_run": dry_run,
     }

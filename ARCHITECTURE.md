@@ -242,6 +242,14 @@ records from the encoder.
 an encoder to a page range and `pha encode` runs a document's encoders in page
 order (whole-doc last).
 
+That folder is a **library, not a default**. Encoders are structure-specific (a
+catalogue of people, a serial of letters) and scoped to one work's pagination,
+so they are not inherited and not auto-discovered: a document runs only (a) the
+ids a `pha.yaml` `encoders:` list names — resolved by `encoder_file_named`,
+nearest `encoders/` folder up the chain — or (b) a `<stem>.encoder.md` placed
+beside it. Auto-discovery from ancestor `encoders/` folders used to leak a
+definition written for one work onto every sibling below it.
+
 `pha encode --path P` (a document/collection) or `--doc ID` targets ONE
 document; `--dry-run` lists the plan without calls or writes. This is what
 `pha handoff work` uses per document, so a hand-over no longer has to encode the
@@ -269,7 +277,7 @@ is what lets the cache be much smaller than the model input:
   otherwise — so a rescan no longer re-renders pages it skips, and a page
   already at the configured resolution is not rendered twice.
 - **`reading_dpi`** (sidecar `render.reading_dpi` / `extraction.reading_dpi`,
-  default **100**) is the reading resolution. `min(render_dpi, reading_dpi)` —
+  default **200**) is the reading resolution. `min(render_dpi, reading_dpi)` —
   a collection rendered at 72 dpi is never enlarged. `0`/`null` disables the
   reduction.
 - **`.render.json`** in each render folder records what the images are, per

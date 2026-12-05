@@ -392,9 +392,14 @@ def resolve_encoder_id(
 
 
 def encoder_file_named(name: str, file_dir: Path, dropbox: Path) -> Path | None:
-    """Find a single collection-local encoder file by name
-    (encoders/<name>.md|.txt), walking up the directory chain like
-    encoder_files_for. Used by the pha.yaml `encoders:` list."""
+    """Find one encoder definition BY NAME (encoders/<name>.md|.txt).
+
+    Explicit naming is the opt-in that reaches definitions up the directory
+    chain, nearest first, to the dropbox root — unlike `encoder_files_for`,
+    which only discovers definitions in the document's own folder. Used by the
+    pha.yaml `encoders:` list, so a work can name a definition stored beside a
+    sibling work (or at the collection root) without auto-running it on
+    everybody else."""
     d = file_dir
     while True:
         for ext in (".md", ".txt"):
@@ -408,39 +413,27 @@ def encoder_file_named(name: str, file_dir: Path, dropbox: Path) -> Path | None:
 
 
 def encoder_files_for(stem: str, file_dir: Path, dropbox: Path) -> list[Path]:
-    """Encoder definition files for a document, in resolution order.
+    """Encoder definitions ATTACHED to one document, by file placement.
 
-    Encoders live NEXT TO THE SOURCE so they travel with the documents:
-    an `encoders/` subdirectory in the document's collection (nearest-wins,
-    walking up to the dropbox root). Each *.md file in it is one encoder
-    (e.g. encoders/table.md, encoders/biographies.md); a file whose name
-    starts with '_' is ignored. Sidecar variants next to the document
-    (<stem>.encoder.md) are also considered.
+    Encoders are specific to a STRUCTURE — a catalogue of people, a serial of
+    letters or reports — and to one work's pagination. They are therefore
+    NEVER inherited and NEVER discovered from a folder: a folder's `encoders/`
+    directory is a LIBRARY of definitions, not a default. What runs is:
+
+      - `<stem>.encoder.md` / `<stem>.encoder.txt` beside the document (a file
+        placed for THIS document is an explicit opt-in), and
+      - the ids a `pha.yaml encoders:` list NAMES; `encoder_file_named` finds
+        those in the nearest `encoders/` folder up the chain.
+
+    Auto-discovery from `encoders/` folders is gone on purpose. It made
+    `reference-works/encoders/rodrigues-1935` — written for one 1935 book, with
+    its page ranges — run on every narrative work below that folder, and even
+    on the unrelated loose documents beside the definitions.
+
+    `dropbox` is kept in the signature (every caller passes it) but is unused.
     """
     found: list[Path] = []
-    seen: set[Path] = set()
-    sidecars = [file_dir / f"{stem}.encoder.md", file_dir / f"{stem}.encoder.txt"]
-    for c in sidecars:
+    for c in (file_dir / f"{stem}.encoder.md", file_dir / f"{stem}.encoder.txt"):
         if c.exists():
             found.append(c)
-            seen.add(c)
-    d = file_dir
-    while True:
-        enc_dir = d / "encoders"
-        if enc_dir.is_dir():
-            for f in sorted(enc_dir.iterdir()):
-                if not f.is_file() or f.name.startswith("_"):
-                    continue
-                if f.suffix.lower() not in (".md", ".txt"):
-                    continue
-                # stage prompts (name.prompt.md / name.langextract.md) are
-                # companions of a definition, not definitions themselves
-                if re.search(r"\.(prompt|langextract)\.(md|txt)$", f.name):
-                    continue
-                if f not in seen:
-                    found.append(f)
-                    seen.add(f)
-        if d == dropbox or dropbox not in d.parents:
-            break
-        d = d.parent
     return found

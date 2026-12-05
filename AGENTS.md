@@ -171,10 +171,15 @@ editor:                     # or `editor: null` for no editor
 encoders:
   - rules: table
     model: minimax-m2-5
-render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 100}
+render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 200}
 ```
 
-`render.reading_dpi` (default 100) is the resolution the page images are
+An `encoders/` folder is a **library, not a default**: only the ids the
+`encoders:` list names run (or a `<stem>.encoder.md` beside the document).
+Encoders are structure-specific and scoped to one work's pagination, so they are
+never inherited by sibling works — `encoders: []` is the explicit "none".
+
+`render.reading_dpi` (default 200) is the resolution the page images are
 reduced to once they no longer have to be read by a model — the always-local
 reading copy shown by `pha serve` and the PHA view plugin. A scan re-renders the
 pages it reads at `render_dpi`; `pha render --status` sizes the cache and

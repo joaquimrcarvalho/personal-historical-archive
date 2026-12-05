@@ -4,7 +4,7 @@
 (`pha serve`, the PHA view plugin, an agent asking "show me the original"), not
 the palaeographer: the scan re-renders the pages it is about to read at the
 collection's `render_dpi` (300 in most collections), so the cache may be reduced
-to a much smaller reading resolution (`render.reading_dpi`, default 100) once a
+to a much smaller reading resolution (`render.reading_dpi`, default 200) once a
 document's text is settled.
 
 To do that safely the cache must remember what each image is. Every folder may

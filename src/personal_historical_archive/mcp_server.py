@@ -183,7 +183,7 @@ def make_server(cfg: Config) -> FastMCP:
             document_id: id from `pha_list_documents`.
             page_no: the page number (1-based PDF/page number).
             include_image: also return the cached page render as base64 JPEG.
-                This is the READING COPY (`render.reading_dpi`, default 100 dpi)
+                This is the READING COPY (`render.reading_dpi`, default 200 dpi)
                 once a document has been swept — enough to look at a passage,
                 not the model-resolution image a scan reads. A page is
                 re-rendered at the collection's render_dpi before it is read.
@@ -594,7 +594,7 @@ def make_server(cfg: Config) -> FastMCP:
 
     @mcp.tool()
     def pha_move_document(document_id: int, dest: str, dry_run: bool = False,
-                          force: bool = False) -> dict:
+                          force: bool = False, carry_config: bool = False) -> dict:
         """Move ONE processed document to another directory inside the dropbox.
 
         The document's dropbox file(s), bibliographic sidecars and library
@@ -602,15 +602,25 @@ def make_server(cfg: Config) -> FastMCP:
         chunks, edits, records and the render cache survive). A plain
         filesystem move would instead make the next scan re-extract everything.
 
+        The move also resolves the PROCESSING ROUTE (palaeographer/editor/
+        encoders/render) before and after. If it would change — typically
+        because the destination inherits a different `pha.yaml` or `encoders/`
+        from above — nothing is moved and the report lists the differences.
+
         Args:
             document_id: id from `pha_list_documents`.
             dest: destination directory inside the dropbox, e.g.
                 "collections/pfister-notices"; created if missing.
             dry_run: print the plan without moving anything.
-            force: overwrite an existing destination / move a processing doc.
+            force: overwrite an existing destination / move a processing doc,
+                and accept a changed processing route.
+            carry_config: when the route would change, pin the current route in
+                a `<stem>.pha.yaml` beside the document and copy the encoder
+                definitions it needs, instead of refusing.
 
         Returns the move report, including the new relative path and the new
-        citation slug (note: citations derived from the path change on a move).
+        citation slug (note: citations derived from the path change on a move),
+        plus `route`: whether the processing route changed and how.
         """
         conn = db.connect(cfg.db_path)
         try:
@@ -619,7 +629,8 @@ def make_server(cfg: Config) -> FastMCP:
                 return {"ok": False, "error": f"no document with id {document_id}"}
             try:
                 return manage.move_document(cfg, conn, doc, dest,
-                                            dry_run=dry_run, force=force)
+                                            dry_run=dry_run, force=force,
+                                            carry_config=carry_config)
             except manage.ManageError as e:
                 return {"ok": False, "error": str(e)}
         finally:
@@ -691,13 +702,28 @@ def make_server(cfg: Config) -> FastMCP:
             document_relpath: path of the document relative to the dropbox,
                 e.g. "collections/pfister-notices/...t1.pdf".
         """
-        from .extract import encoder_files_for
+        from .sidecar import resolve_stages
         from pathlib import Path
         p = (cfg.dropbox / document_relpath).resolve()
         stem = p.stem
         parent = p.parent
-        return [{"file": str(f.relative_to(cfg.dropbox))} for f in
-                encoder_files_for(stem, parent, cfg.dropbox)]
+        # Resolve through the sidecar, exactly like the encode pass: an explicit
+        # `encoders:` list (including `encoders: []`) wins over discovery, so
+        # this listing cannot name an encoder that will not run.
+        res = resolve_stages(cfg, parent, stem=stem, sidecar_stem=stem)
+        out: list[dict] = []
+        for e in res["encoders"]:
+            f = e.get("path")
+            if not f:
+                continue
+            try:
+                shown = str(Path(f).resolve().relative_to(cfg.dropbox.resolve()))
+            except ValueError:
+                shown = str(f)
+            out.append({"file": shown, "id": e.get("id"),
+                        "model": e.get("model_ref") or e.get("model"),
+                        "pages": e.get("pages")})
+        return out
 
     @mcp.tool()
     def pha_collection_config(document_relpath: str) -> dict:

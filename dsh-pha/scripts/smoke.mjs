@@ -509,9 +509,23 @@ if (searchTool) {
   const before = recSpawns.length
   const out = await searchTool.execute({ query: 'carta', limit: 5 })
   const argv = recSpawns.slice(before).map((s) => s.argv).find((a) => a[1] === 'search')
+  // Default hybrid (the vector cache makes it fast); keyword stays available for
+  // an exact name, and collection limits the sweep to one collection.
   check(!!argv && JSON.stringify(argv.slice(1)) === JSON.stringify([
-    'search', 'carta', '--mode', 'keyword', '--json', '--limit', '5',
-  ]), 'pha_search builds `pha search --mode keyword --json`')
+    'search', 'carta', '--mode', 'hybrid', '--source', 'all', '--json', '--limit', '5',
+  ]), 'pha_search defaults to hybrid across all sources')
+  const before2 = recSpawns.length
+  const narrowed = await searchTool.execute({
+    query: 'carta', mode: 'keyword', source: 'pages',
+    collection: 'collections/reference-works', limit: 40,
+  })
+  const argv2 = recSpawns.slice(before2).map((s) => s.argv).find((a) => a[1] === 'search')
+  check(!!argv2 && JSON.stringify(argv2.slice(1)) === JSON.stringify([
+    'search', 'carta', '--mode', 'keyword', '--source', 'pages', '--json',
+    '--limit', '40', '--collection', 'collections/reference-works',
+  ]), 'pha_search passes mode, source, collection and limit through')
+  check(narrowed && narrowed.mode === 'keyword' && narrowed.source === 'pages',
+    'pha_search reports the mode and source it used')
   check(out && out.ok === true && out.results.length === 3, 'pha_search returns every hit kind')
   const undefinedFields = []
   for (const row of out.results) {

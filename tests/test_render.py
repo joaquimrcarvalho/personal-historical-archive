@@ -61,7 +61,7 @@ def test_render_document_pages_builds_the_missing_cache(cfg):
         # built at the reading resolution (default 100 dpi), and the state says so.
         from personal_historical_archive import render_cache
         state = render_cache.load(cfg.renders / sha)
-        assert {render_cache.page_entry(state, n)["dpi"] for n in (1, 2, 3)} == {100}
+        assert {render_cache.page_entry(state, n)["dpi"] for n in (1, 2, 3)} == {200}
     finally:
         conn.close()
 

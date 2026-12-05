@@ -200,7 +200,7 @@ encoders:
     model: minimax-m2-5
   - rules: biographies
     model: minimax-m2-5
-render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 100}
+render: {max_image_px: 3000, jpeg_quality: 88, reading_dpi: 200}
 ```
 
 The legacy plain-text selection files (`palaeographer`, `editor`) still work as a
@@ -259,7 +259,7 @@ what to do about them.
   Rendered page images live in `renders/<content-sha>/` and serve the reader
   (`pha serve`, the view plugin), not the palaeographer: a scan re-renders the
   pages it reads at the collection's `render_dpi`, so the cache can be reduced
-  to `reading_dpi` (default 100; `0`/`null` disables the reduction). Check with
+  to `reading_dpi` (default 200; `0`/`null` disables the reduction). Check with
   `pha render --status`, then reduce with `pha render --downscale --all`
   (`--dry-run` first: it samples pages per document and prints the exact-ish
   saving; `--doc N` / `--path P` scope it). The sweep re-encodes the cached
@@ -298,8 +298,15 @@ what to do about them.
 - `pha mv ID|NAME DEST` relocates a processed document IN PLACE: the same DB row,
   pages, chunks, edits, records and sha-keyed renders survive; a shell `mv` would
   make the next scan treat the file as new and re-extract every page. A move
-  changes the dropbox-relative path, hence the citation slug, and may change the
-  resolved palaeographer/editor (reported; the next scan re-reads if so).
+  changes the dropbox-relative path, hence the citation slug, and it can change
+  the **processing route** (palaeographer/editor/encoders/render) — because the
+  route is inherited from a `pha.yaml` or `encoders/` folder further up the tree,
+  which stops applying at the destination. The move is **refused** when the route
+  would change: `--carry-config` pins the route in a `<stem>.pha.yaml` beside the
+  document (and copies the encoder definitions it needs), `--force` accepts the
+  change. The document's own `<stem>.pha.yaml` always travels; a folder-level one
+  never does (siblings still need it). `pha config --doc N` now prints which
+  sidecar file set each key.
 - A processing document is refused by both commands.
 
 ---

@@ -146,7 +146,7 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "maximum": 1200,
-          "description": "Resolution the page images are reduced to once they no longer have to be read by a model (the always-local reading copy shown by `pha serve` and the view plugin). Default 100; 0 or null keeps full-resolution renders."
+          "description": "Resolution the page images are reduced to once they no longer have to be read by a model (the always-local reading copy shown by `pha serve` and the view plugin). Default 200; 0 or null keeps full-resolution renders."
         }
       }
     }

@@ -1396,6 +1396,14 @@ def cmd_info(cfg: Config, args) -> None:
               f"`pha init-archive ~/pha-home`.", file=sys.stderr)
 
 
+def _shown_sidecar_path(cfg: Config, path) -> str:
+    """A sidecar path shown dropbox-relative when it lives inside the dropbox."""
+    try:
+        return Path(path).resolve().relative_to(cfg.dropbox.resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path)
+
+
 def cmd_config(cfg: Config, args) -> None:
     """Show (and if needed generate) how a document/collection is processed.
 
@@ -1503,6 +1511,18 @@ def cmd_config(cfg: Config, args) -> None:
         print(("generated: " if generated else "config: ") + str(target))
         if inherited:
             print(f"  (inherited from an upper folder — this directory has no pha.yaml of its own)")
+        sources = resolved.get("key_sources") or {}
+        if sources:
+            print("  which sidecar set each key (nearest wins, one key at a time):")
+            for key in ("palaeographer", "editor", "encoders", "render"):
+                if key in sources:
+                    print(f"    {key:<14} {_shown_sidecar_path(cfg, sources[key])}")
+        if "encoders" not in sources and resolved.get("encoders"):
+            dirs = sorted({str(Path(e["source_file"]).parent)
+                           for e in resolved["encoders"] if e.get("source_file")})
+            if dirs:
+                shown = ", ".join(_shown_sidecar_path(cfg, d) for d in dirs)
+                print(f"    {'encoders':<14} (discovered) {shown}")
         if legacy and not generated:
             print(f"  (note: legacy selection file(s) present: {', '.join(legacy)})")
         print("")
@@ -3173,7 +3193,8 @@ def cmd_mv(cfg: Config, args) -> None:
         try:
             res = manage.move_document(cfg, conn, docs[0], args.dest,
                                        dry_run=bool(getattr(args, "dry_run", False)),
-                                       force=bool(getattr(args, "force", False)))
+                                       force=bool(getattr(args, "force", False)),
+                                       carry_config=bool(getattr(args, "carry_config", False)))
         except manage.ManageError as e:
             if as_json:
                 print(json.dumps({"ok": False, "error": str(e)}))
@@ -3191,6 +3212,21 @@ def cmd_mv(cfg: Config, args) -> None:
         print(f"      -> {res['to_rel']}")
         print(f"  library: {res['library_from']} -> {res['library_to']}")
         print(f"  citation slug: {res['slug_from']} -> {res['slug_to']}")
+        route = res.get("route") or {}
+        if route.get("changed"):
+            if res.get("carried_config"):
+                print("  processing route: would have changed — carried instead")
+            else:
+                print(f"  processing route: {'would change' if res.get('dry_run') else 'changed'}")
+            for line in route.get("changes") or []:
+                print(f"      {line}")
+            if res.get("carried_config"):
+                print(f"  carried: current route pinned in {route.get('pin_path')}")
+                if route.get("encoders_copied"):
+                    print("      encoder definitions copied: "
+                          + ", ".join(route["encoders_copied"]))
+        else:
+            print("  processing route: unchanged")
         if res.get("warning"):
             print(f"  warning: {res['warning']}")
     finally:
@@ -5673,7 +5709,13 @@ def main(argv: list[str] | None = None) -> None:
     mvp.add_argument("target", help="document id, or a filename substring matching exactly one document")
     mvp.add_argument("dest", help="destination directory inside the dropbox (created if missing)")
     mvp.add_argument("--force", action="store_true",
-                     help="overwrite an existing destination / move a processing document")
+                     help="overwrite an existing destination / move a processing document, "
+                          "and accept a changed processing route")
+    mvp.add_argument("--carry-config", action="store_true",
+                     help="if the destination would process the document differently "
+                          "(palaeographer/editor/encoders/render inherited from another "
+                          "pha.yaml), pin the current route in a <stem>.pha.yaml beside it "
+                          "and carry any encoder definitions it needs")
     mvp.add_argument("--dry-run", action="store_true")
     mvp.add_argument("--json", action="store_true")
     mvp.set_defaults(fn=cmd_mv)

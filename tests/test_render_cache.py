@@ -131,6 +131,16 @@ def test_needs_render_rules(tmp_path):
     assert render_cache.needs_render(state, 2, img2, 150, 0) is False
 
 
+def test_surviving_share_tracks_the_reduction_target():
+    """The saving estimate follows the target: a capped A4 barely shrinks at
+    200 dpi, a small uncapped page drops about a third."""
+    capped = {"pages": {"1": {"pt": 842.0, "dpi": 300, "px": 2500}}}
+    assert 0.85 < rm.surviving_share(capped, 200, 2500) < 1.0
+    small = {"pages": {"1": {"pt": 456.0, "dpi": 300, "px": 1900}}}
+    assert 0.55 < rm.surviving_share(small, 200, 0) < 0.72
+    assert rm.surviving_share({"pages": {}}, 200, 0) is None
+
+
 def test_doc_state_buckets():
     state = {"pages": {"1": {"dpi": 100}, "2": {"dpi": 100}}}
     assert render_cache.doc_state(state, 2, 100) == "reading"
@@ -335,6 +345,7 @@ def test_a_scan_reuses_pages_already_at_model_resolution(cfg, monkeypatch):
 def test_space_hint_offers_the_sweep_when_disk_is_low(cfg):
     doc_id = _doc(cfg, pages=1)
     _render_full(cfg, doc_id, dpi=200)
+    cfg.reading_dpi = 100  # a collection that does reduce (the default is 200)
     cfg.disk_low_gb = 10**9  # force the low-disk branch, whatever the test host has
     hint = rm.space_hint(cfg)
     assert hint and "downscale" in hint and "document(s)" in hint

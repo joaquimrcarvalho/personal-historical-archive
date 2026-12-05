@@ -723,20 +723,29 @@ function apply(ctx, config) {
       // issues several calls (or the route, which repeats --field).
       return Object.assign({ ok: true }, await runRecords(a, a.field ? [String(a.field)] : []))
     }],
-    ['pha_search', 'Full-text search across the archive (keyword / phrase match). Every hit carries `kind` (`page` or `record`) with document id, page number and snippet text; a page hit also carries `variant` and a record hit `record_id`/`encoder`/`record_kind`. Also returns the archive\'s own notes on the subject (`kind: "note"` with `note`, `title`, `path`), which are earlier conclusions to check the pages against, not evidence themselves.', { query: { type: 'string', description: 'search terms' }, limit: { type: 'integer', description: 'max hits (default 5, max 20)' } }, ['query'], async (a) => {
+    ['pha_search', 'Search the archive: transcribed pages, encoder records and the researcher\'s notes. Use mode "keyword" when you need the exact words or a name (only pages containing them), "hybrid" (the default) for a topic the archive may discuss in other words, "semantic" to ignore the words entirely. `source` chooses pages / records / notes / all; `collection` restricts to one collection (e.g. collections/reference-works) — sweep the reference works when the question is *why* something happened; `limit` goes to 50. A hit carries `kind` ("page", "record" or "note") with document id, page number and text; a note hit is an earlier conclusion to check against the pages, not evidence. Equal scores are a tie: read them, do not report the first as the best.', {
+      query: { type: 'string', description: 'search terms' },
+      mode: { type: 'string', enum: ['hybrid', 'keyword', 'semantic'], description: 'hybrid (default): keyword + semantic; keyword: only pages containing the words; semantic: meaning only' },
+      source: { type: 'string', enum: ['all', 'pages', 'records', 'notes'], description: 'what to search (default all)' },
+      collection: { type: 'string', description: 'restrict to a collection, e.g. collections/reference-works or COLX' },
+      limit: { type: 'integer', description: 'max hits (default 10, max 50)' },
+    }, ['query'], async (a) => {
       const q = String(a.query || '').trim()
       if (!q) throw new Error('query required')
-      const limit = Math.min(20, Math.max(1, Number(a.limit) || 5))
-      const r = await phaRun(['search', q, '--mode', 'keyword', '--json', '--limit', String(limit)])
+      const mode = ['hybrid', 'keyword', 'semantic'].includes(String(a.mode)) ? String(a.mode) : 'hybrid'
+      const source = ['all', 'pages', 'records', 'notes'].includes(String(a.source)) ? String(a.source) : 'all'
+      const limit = Math.min(50, Math.max(1, Number(a.limit) || 10))
+      const argv = ['search', q, '--mode', mode, '--source', source, '--json', '--limit', String(limit)]
+      if (a.collection) argv.push('--collection', String(a.collection))
+      const r = await phaRun(argv)
       if (r.code !== 0) throw new Error('pha search failed: ' + String(r.err || r.out).slice(0, 400))
       const data = parseJson(r.out)
-      const mode = data.mode || 'keyword'
       const results = (data.results || []).map((hit) => {
         const row = searchHitRow(hit)
-        row.mode = mode
+        row.mode = data.mode || mode
         return row
       })
-      return { ok: true, query: q, mode, results }
+      return { ok: true, query: q, mode: data.mode || mode, source, results, note: data.note || null }
     }],
     ['pha_open', 'Open one page of a document in the OS-default application (e.g. a markdown editor) so a human can review/edit the library file on the archive machine. The OS decides which app handles the .md; pha never edits the text (a human edits, then pha review imports).', { doc: { type: 'string', description: 'document id or filename substring' }, page: { type: 'integer', description: 'page number (1-based)' }, edited: { type: 'boolean', description: 'open the edited variant instead of raw' } }, ['doc', 'page'], async (a) => runOpen(a)],
     ['pha_pending', 'List the library page files a human edited but that are not yet imported into the DB for one document (numeric document id) — i.e. the DB is out of sync with the library files on disk. Returns the pages plus which pha passes (review / edit / reindex) are needed to bring it back in sync.', { doc: { type: 'string', description: 'document id (number)' } }, ['doc'], async (a) => runPending(a.doc)],
@@ -977,8 +986,12 @@ function apply(ctx, config) {
       // records (or notes/all); an unknown value keeps the old default.
       const wanted = String(p.source || '').toLowerCase()
       const source = SEARCH_SOURCES.indexOf(wanted) >= 0 ? wanted : 'pages'
-      const r = await phaRun(['search', q, '--mode', 'keyword', '--source', source,
-                              '--json', '--limit', String(limit)])
+      const wantedMode = String(p.mode || '').toLowerCase()
+      const mode = ['hybrid', 'keyword', 'semantic'].indexOf(wantedMode) >= 0 ? wantedMode : 'keyword'
+      const argv = ['search', q, '--mode', mode, '--source', source,
+                    '--json', '--limit', String(limit)]
+      if (p.collection) argv.push('--collection', String(p.collection))
+      const r = await phaRun(argv)
       if (r.code !== 0) throw new Error('pha search failed: ' + String(r.err || r.out).slice(0, 400))
       const data = parseJson(r.out)
       const results = (data.results || [])

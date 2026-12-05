@@ -314,7 +314,7 @@ A skill added by hand is yours: pha never overwrites it.
 - The render cache serves the READER (the viewer and the PHA view plugin), not
   the palaeographer: `pha render --status` shows it, and
   `pha render --downscale --all` reduces it to the reading resolution (default
-  100 dpi) when disk space is tight. A scan re-renders the pages it reads at the
+  200 dpi) when disk space is tight. A scan re-renders the pages it reads at the
   collection's resolution, so a reduced image is never fed to a model.
 - Editing a page file under `library/` is a human correction: run `pha review`
   to import it, then `pha reindex --doc N` for that document. Re-indexing is

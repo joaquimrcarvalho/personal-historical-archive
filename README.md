@@ -318,7 +318,7 @@ Model notes for a new machine:
   palaeographer, which re-renders the pages it is about to read at the
   collection's `render_dpi`. So the cache may be reduced to a much smaller
   **reading resolution**: `render.reading_dpi` (collection `pha.yaml`) or
-  `extraction.reading_dpi` (config.yaml), default **100**; `0`/`null` keeps
+  `extraction.reading_dpi` (config.yaml), default **200**; `0`/`null` keeps
   full-resolution images. `pha render --status` reports the cache by resolution
   and the free disk, and `pha render --downscale --all` (add `--dry-run`)
   reduces every document that is still above its reading resolution. A scan
@@ -661,15 +661,21 @@ pha mv 93 collections/academic-works   # bare names resolve under collections/
 pha mv 93 collections/academic-works --dry-run
 ```
 
-The source file(s), sidecars and library folder move together, and the SAME DB
-row is rewritten, so the id, pages, chunks, edits, records and sha-keyed render
-cache all survive. Two things change and are reported:
+The source file(s), bibliographic sidecars, its own `<stem>.pha.yaml` and the
+library folder move together, and the SAME DB row is rewritten, so the id,
+pages, chunks, edits, records and sha-keyed render cache all survive. Two things
+change and are reported:
 
 - the **citation slug** (derived from the dropbox-relative path) changes, so
   external links to the old path break;
-- if the destination directory resolves to a different palaeographer/editor,
-  the next scan re-reads the document, because the recorded reading no longer
-  matches the collection's configuration.
+- the **processing route** — the palaeographer, editor, encoders and render
+  settings a later `pha scan`/`pha edit`/`pha encode` would use. It can be
+  inherited from a `pha.yaml` higher up the tree, which stops applying at the
+  destination (encoders are never inherited; a work runs only the encoders its
+  own `encoders:` list names). The move is **refused** when the route would
+  change; `--carry-config` pins the current route in a `<stem>.pha.yaml` beside
+  the document (copying any encoder definitions it needs), and `--force`
+  accepts the change. What is already stored is unaffected either way.
 
 A destination that exists is refused unless `--force`; a document already
 registered there is never overwritten. A processing document is refused (pass
@@ -1059,11 +1065,15 @@ pages (a letter header on one page, its body on the next) is seen whole:
   records file.
 
 Encoders live **next to their sources** so they travel with the documents:
-one file per *structure type* in the document's `encoders/` folder (content
+one file per *structure type* in the collection's `encoders/` folder (content
 rules only; add `batch_pages`, `extraction_passes`, and `pages` — the page
 range this encoder handles — in the front matter; `context_tokens` lives on
-the model). Each encoder's model is paired in the collection's `pha.yaml`
-`encoders:` list:
+the model). That folder is a **library, not a default**: nothing in it runs
+until a `pha.yaml` `encoders:` list NAMES it (or a `<stem>.encoder.md` sits
+beside the document). Encoders are structure-specific — a catalogue of people,
+a serial of letters — and are scoped to one work's pagination, so they are
+deliberately **not inherited** by sibling works. The model is paired in the
+`pha.yaml` `encoders:` list:
 
 ```
 dropbox/collections/pfister-notices/encoders/
@@ -1408,11 +1418,14 @@ pha bin restore BATCH [--doc N] [--force] [--dry-run] [--json]
                           #   the index; the DB row is not resurrected)
 pha bin purge BATCH [--doc N] [--dry-run] [--json]
                           # delete a bin batch for good
-pha mv ID|NAME DEST [--force] [--dry-run] [--json]
+pha mv ID|NAME DEST [--force] [--carry-config] [--dry-run] [--json]
                           # move ONE already-processed document to another dropbox
                           #   directory IN PLACE (same id, pages/chunks/edits/records
                           #   and renders survive). A plain shell `mv` would make the
-                          #   next scan treat the file as new and re-extract it
+                          #   next scan treat the file as new and re-extract it.
+                          #   REFUSED if the destination would process it differently;
+                          #   --carry-config pins the current route beside the document,
+                          #   --force accepts the changed route
 pha prune [--dry-run]     # delete orphaned render image caches (no registered document)
 pha prune --library-variants [--dry-run] [--doc N]
                           # delete a bare `edited-<rules>` folder whose pages all

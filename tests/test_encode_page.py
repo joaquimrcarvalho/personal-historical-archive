@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import time
+
+import yaml
 from types import SimpleNamespace
 
 import pytest
@@ -57,6 +59,23 @@ def _encoder(cfg: Config, name="documents", pages="1-3",
     body = "Extract every entry. Return a JSON array."
     (d / f"{name}.md").write_text(
         f'---\npages: "{pages}"\n---\n{body}\n', encoding="utf-8")
+    # Encoders are opt-in (`extract.encoder_files_for`): the folder is a
+    # library, so the collection NAMES the definition it wants to run.
+    sc = cfg.dropbox / rel_dir / "pha.yaml"
+    data = {}
+    if sc.is_file():
+        try:
+            data = yaml.safe_load(sc.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    encs = [e for e in (data.get("encoders") or []) if isinstance(e, dict)]
+    if not any(e.get("rules") == name for e in encs):
+        encs.append({"rules": name, "model": "default"})
+    data["encoders"] = encs
+    sc.parent.mkdir(parents=True, exist_ok=True)
+    sc.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
 class _FakeClient:

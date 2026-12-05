@@ -34,6 +34,9 @@ def _seed(cfg: Config) -> dict:
     enc = col / "encoders"
     enc.mkdir()
     (enc / "letters.md").write_text("---\ndescription: x\n---\n")
+    # encoders are opt-in: the folder is a library, so the collection names one
+    (col / "pha.yaml").write_text(
+        "encoders:\n  - rules: letters\n    model: default\n", encoding="utf-8")
     # a bare root doc with no config
     rootdoc = drop / "root.pdf"
     rootdoc.write_bytes(b"%PDF bare")
@@ -221,7 +224,10 @@ def _sidecar_cfg(tmp_path: Path) -> Config:
     _seed(cfg)
     (cfg.dropbox / "collections" / "testcol" / "pha.yaml").write_text(
         "palaeographer:\n  rules: ocr\n  model: liteparse\n"
-        "editor:\n  rules: modern-pt\n  model: default\n", encoding="utf-8")
+        "editor:\n  rules: modern-pt\n  model: default\n"
+        # encoders are opt-in: the folder beside the document is a library,
+        # so the collection NAMES the one it wants (see extract.encoder_files_for)
+        "encoders:\n  - rules: letters\n    model: default\n", encoding="utf-8")
     return cfg
 
 
