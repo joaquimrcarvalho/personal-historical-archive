@@ -514,7 +514,8 @@ def _note_index_note(conn: sqlite3.Connection, hits: int) -> str | None:
 
 def _note_arms(conn: sqlite3.Connection, client: ModelClient, cfg: Config,
                query: str, mode: str, limit: int,
-               allow_embed: bool) -> tuple[list[dict], list[dict], str | None]:
+               allow_embed: bool,
+               collection: str | None = None) -> tuple[list[dict], list[dict], str | None]:
     """The notes' two arms: (keyword hits, semantic hits, degradation note).
 
     Kept apart — rather than pre-fused — so the caller can weight them: a note
@@ -525,6 +526,13 @@ def _note_arms(conn: sqlite3.Connection, client: ModelClient, cfg: Config,
     vs 0.661, so the semantic arm is worth keeping for recall but must not
     outrank a lexical match (see `NOTE_ARM_WEIGHT`).
     """
+    if collection:
+        # A note lives in `notes/`, not in a collection: silently mixing the
+        # archive's whole memory arm into a collection-scoped search made
+        # "--collection collections/reference-works" return notes from every
+        # corner of the archive, ahead of the works the caller asked for.
+        return [], [], ("notes are not part of a collection and are excluded by "
+                        "--collection; use --source notes to search them")
     kw: list[dict] = []
     if mode != "semantic":
         kw = note_keyword_search(conn, query, limit)
@@ -547,12 +555,14 @@ def _note_search(
     mode: str,
     limit: int,
     allow_embed: bool,
+    collection: str | None = None,
 ) -> dict:
     """Notes only — the archive's memory arm of the search."""
-    kw, sem, note = _note_arms(conn, client, cfg, query, mode, limit, allow_embed)
+    kw, sem, note = _note_arms(conn, client, cfg, query, mode, limit,
+                               allow_embed, collection)
     if mode == "keyword":
         return {"mode": mode, "query": query, "results": kw,
-                "note": _note_index_note(conn, len(kw))}
+                "note": note or _note_index_note(conn, len(kw))}
     if mode == "semantic":
         if note is None and not sem:
             note = ("Note semantic search unavailable: embedding model unreachable "
@@ -690,7 +700,7 @@ def search(
         return {"mode": mode, "query": query, "results": recs, "note": note}
 
     if source == "notes":
-        return _note_search(conn, client, cfg, query, mode, limit, allow_embed)
+        return _note_search(conn, client, cfg, query, mode, limit, allow_embed, collection)
 
     page_res = _page_search(
         conn, client, cfg, query, mode, limit, collection, allow_embed,
@@ -730,23 +740,35 @@ def search(
     note_sem: list[dict] = []
     if source == "all":
         note_kw, note_sem, _note_note = _note_arms(
-            conn, client, cfg, query, mode, limit, allow_embed)
+            conn, client, cfg, query, mode, limit, allow_embed, collection)
 
     page_results = page_res.get("results") or []
-    # The two note arms enter the fusion with their own weights, so a
-    # semantically-near note does not outrank a page that names the query.
-    arms = [(lst, weight) for lst, weight in (
-        (page_results, 1.0), (recs, 1.0),
-        (note_kw, 1.0), (note_sem, NOTE_ARM_WEIGHT),
-    ) if lst]
-    note_parts = [n for n in (page_res.get("note"), record_note) if n]
+    note_parts = [n for n in (page_res.get("note"), _note_note) if n]
     result_note = " | ".join(note_parts) if note_parts else None
-    if not arms:
+
+    # Evidence first, memory after. The notes used to enter the same fusion as
+    # the pages, and on a common term they took the top slots: `estrangeiros`
+    # in the jesuit archive returned six notes before the first page, which is
+    # the opposite of what the skill tells the agent (a note is a conclusion to
+    # check, a page is the evidence). They are now merged on their own, capped
+    # at a quarter of the result set, and appended after the pages/records.
+    primary = [lst for lst in (page_results, recs) if lst]
+    note_arms = [(lst, w) for lst, w in ((note_kw, 1.0), (note_sem, NOTE_ARM_WEIGHT)) if lst]
+    if not primary and not note_arms:
         return {"mode": mode, "query": query, "results": [], "note": result_note}
-    if len(arms) == 1:
-        return {"mode": mode, "query": query, "results": arms[0][0],
-                "note": result_note}
-    return {"mode": mode, "query": query,
-            "results": _rrf_merge_many([lst for lst, _ in arms], limit,
-                                       weights=[w for _, w in arms]),
+
+    notes_cap = max(1, limit // 4) if limit >= 4 else 0
+    merged: list[dict] = []
+    if primary:
+        merged = (_rrf_merge_many(primary, limit) if len(primary) > 1
+                  else list(primary[0][:limit]))
+    if note_arms and notes_cap:
+        if len(note_arms) > 1:
+            note_hits = _rrf_merge_many([l for l, _ in note_arms], notes_cap,
+                                        weights=[w for _, w in note_arms])
+        else:
+            note_hits = list(note_arms[0][0][:notes_cap])
+        room = max(0, limit - len(merged))
+        merged = merged + note_hits[:room]
+    return {"mode": mode, "query": query, "results": merged[:limit],
             "note": result_note}
