@@ -310,9 +310,11 @@ def test_cli_search_prints_and_json_encodes_note_hits(tmp_path, capsys):
 
     cli.cmd_search(cfg, _search_args(json=False))
     out = capsys.readouterr().out
-    assert "[note] zumbae" in out
-    assert "Zumbae = Sumba" in out
-    assert "full note:" in out
+    # The hit line names the kind and the note; the path is the note's, not a
+    # page's (the printer no longer prints a bracketed "[note]" tag).
+    assert " note " in out and "zumbae" in out
+    assert "Sumba" in out
+    assert "notes/zumbae.md" in out
 
 
 def test_cli_notes_list_index_and_show(tmp_path, capsys):

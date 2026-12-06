@@ -357,33 +357,88 @@ def cmd_search(cfg: Config, args) -> None:
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
+    _print_search(res, args, source=source)
+
+
+def _short_collection(value) -> str:
+    """A readable shelf: 'reference-works/francisco-rodrigues-hcjap'."""
+    parts = [p for p in str(value or "").split("/") if p]
+    if parts and parts[0] == "collections":
+        parts = parts[1:]          # every collection is under collections/
+    return "/".join(parts[-2:]) if parts else "(root)"
+
+
+def _one_line(text, width: int = 104) -> str:
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= width else flat[: width - 1] + "\u2026"
+
+
+def _print_search(res: dict, args, source: str = "all") -> None:
+    """Search hits, readable: the citation first, the snippet under it.
+
+    The old layout put two bracketed tags and the full collection path on one
+    line, then the snippet, then a library path and a command — four wrapping
+    lines per hit. What a historian needs first is *which document and page*,
+    so the citation leads and everything else is short or behind --verbose.
+    Equal scores are marked `=` because they are a tie, not a ranking.
+    """
     if res.get("note"):
         print(f"note: {res['note']}")
-    if not res["results"]:
+    if not res.get("results"):
         print("no results")
         return
+    scope = [f'mode: {res.get("mode")}', f"source: {source}"]
+    collection = getattr(args, "collection", None)
+    if collection:
+        scope.append(f"collection: {collection}")
+    scope.append(f"hits: {len(res['results'])}")
+    print(f'query: "{getattr(args, "query", "")}"  ·  ' + "  ·  ".join(scope))
+    print()
+    previous = None
     for i, r in enumerate(res["results"], 1):
-        if r.get("kind") == "note":
-            title = f" — {r['title']}" if r.get("title") else ""
-            print(f"{i:2d}. [note] {r['note']}{title}  score={r['score']}")
-        elif r.get("kind") == "record":
-            rk = r.get("record_kind") or "record"
-            page = r.get("page_no")
-            where = f"p.{page}" if page is not None else "not page-grounded"
-            print(f"{i:2d}. [record:{rk:8s}] {r['filename']}  [{r['collection']}]  {where}  score={r['score']}")
+        kind = r.get("kind") or "page"
+        score = r.get("score")
+        tie = (score is not None and previous is not None
+               and abs(float(score) - float(previous)) < 1e-12)
+        previous = score
+        if kind == "note":
+            tag = "note"
+            name = r.get("note") or ""
+            ident = ""
+            where = ""
+            detail = _short_collection(r.get("note_file") or r.get("path") or "")
+            command = ""
+        elif kind == "record":
+            tag = f"rec:{r.get('record_kind') or 'record'}"
+            name = r.get("filename") or ""
+            ident = f"doc {r.get('document_id')}"
+            where = (f"p.{r['page_no']}" if r.get("page_no") is not None
+                     else "no page")
+            detail = _short_collection(r.get("collection"))
+            command = (f"  ·  pha page {r.get('document_id')} {r['page_no']}"
+                       if r.get("page_no") is not None
+                       else f"  ·  pha records --doc {r.get('document_id')}")
         else:
-            print(f"{i:2d}. [{r['source']:8s}][{r.get('variant','raw'):6s}] {r['filename']}  [{r['collection']}]  p.{r['page_no']}  score={r['score']}")
-        print(f"     {r['snippet']}")
-        if r.get("kind") == "note":
-            if r.get("note_file"):
-                print(f"     full note: {r['note_file']}")
-            if r.get("text_truncated"):
-                print("     (text truncated — read the note file for the rest)")
-        elif r.get("page_file"):
-            edited = r.get("variant") == "edited"
-            print(f"     full page: {r['page_file']}")
+            tag = r.get("variant") or "raw"
+            name = r.get("filename") or ""
+            ident = f"doc {r.get('document_id')}"
+            where = (f"p.{r['page_no']}" if r.get("page_no") is not None else "")
+            detail = _short_collection(r.get("collection"))
+            command = ""
             if r.get("page_no") is not None:
-                print(f"               pha page {r['document_id']} {r['page_no']}" + (" --edited" if edited else ""))
+                command = (f"  ·  pha page {r['document_id']} {r['page_no']}"
+                           + (" --edited" if r.get("variant") == "edited" else ""))
+        score_txt = ""
+        if score is not None:
+            score_txt = f'  {"= " if tie else "  "}{float(score):.4f}'
+        print(f"{i:2d}  {tag:9s} {name[:54]:54s} {ident:7s} {where:7s}{score_txt}")
+        if detail or command:
+            print(f"    {detail}{command}".rstrip())
+        snippet = _one_line(r.get("snippet"))
+        if snippet:
+            print(f'    \u201c{snippet}\u201d')
+        if getattr(args, "verbose", False) and r.get("page_file"):
+            print(f"    file: {r['page_file']}")
     print(f"\n{len(res['results'])} result(s) in mode '{res['mode']}'")
 
 
