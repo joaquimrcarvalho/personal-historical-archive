@@ -672,6 +672,18 @@
           "commit": "e5894a015de9"
         }
       ]
+    },
+    "0.55.2": {
+      "date": "2026-12-06",
+      "summary": "Search results read like a citation now: the document and page lead, the exact 'pha page' command sits underneath, collections are shortened, and equal scores are marked as a tie instead of implying a ranking.",
+      "changes": [
+        {
+          "type": "fix",
+          "scope": "search",
+          "text": "the terminal output leads with the citation, and marks ties",
+          "commit": "b5b1702fb6be"
+        }
+      ]
     }
   }
 }
