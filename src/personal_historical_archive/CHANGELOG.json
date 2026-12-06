@@ -660,6 +660,18 @@
           "commit": "9764a075a4d0"
         }
       ]
+    },
+    "0.55.1": {
+      "date": "2026-12-06",
+      "summary": "A collection-scoped search no longer mixes in the archive's notes, which belong to no collection, and pages and records now rank ahead of notes (capped at a quarter of the results) so a term search shows evidence before the researcher's own conclusions.",
+      "changes": [
+        {
+          "type": "fix",
+          "scope": "search",
+          "text": "a collection scope excludes notes, and evidence outranks memory",
+          "commit": "e5894a015de9"
+        }
+      ]
     }
   }
 }
