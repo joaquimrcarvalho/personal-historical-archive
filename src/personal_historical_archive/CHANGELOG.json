@@ -684,6 +684,18 @@
           "commit": "b5b1702fb6be"
         }
       ]
+    },
+    "0.55.3": {
+      "date": "2026-12-07",
+      "summary": "A scan no longer costs the next search a full vector-cache rebuild: new chunks are appended to the memory-mapped matrix (a delete still forces a rebuild), and 'pha status' now shows whether the cache is fresh or stale.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "search",
+          "text": "extend the vector cache instead of rebuilding it, and show its state",
+          "commit": "9f3df9ad7c2e"
+        }
+      ]
     }
   }
 }
