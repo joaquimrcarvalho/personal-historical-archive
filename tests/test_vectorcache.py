@@ -154,3 +154,57 @@ def test_search_uses_the_cache_without_changing_hybrid_results(tmp_path):
     cached = search(conn2, client, cfg, "Malaca", mode="hybrid", source="pages")
     assert [h.get("chunk_id") for h in cached["results"]] == \
            [h.get("chunk_id") for h in uncached["results"]]
+
+
+def test_a_scan_that_only_appends_extends_instead_of_rebuilding(tmp_path):
+    """The common case after `pha scan`: new chunks, nothing deleted."""
+    conn, doc = _seed(tmp_path)
+    first = vectorcache.build(conn, "pages", "embed-x")
+    assert len(first.ids) == 5
+
+    page = db.add_page(conn, doc, 2)
+    db.add_chunk(conn, doc, page, 0, "Malaca nova", pack([1.0, 0.0]),
+                 embed_model="embed-x")
+    conn.commit()
+
+    extended = vectorcache.ensure(conn, "pages", "embed-x")
+    assert extended is not None and len(extended.ids) == 6
+    # and the result is exactly what a from-scratch build would have produced
+    rebuilt = vectorcache.build(conn, "pages", "embed-x")
+    assert [int(i) for i in extended.ids] == [int(i) for i in rebuilt.ids]
+    assert np.allclose(np.asarray(extended.mat), np.asarray(rebuilt.mat), atol=1e-6)
+
+
+def test_a_delete_forces_a_full_rebuild(tmp_path):
+    """A delete does not move MAX(id): only the count can catch it."""
+    conn, doc = _seed(tmp_path)
+    vectorcache.build(conn, "pages", "embed-x")
+    db.clear_chunks(conn, conn.execute("SELECT id FROM documents").fetchone()[0])
+    conn.commit()
+
+    index = vectorcache.ensure(conn, "pages", "embed-x")
+    # everything was deleted, so there is nothing to serve — and nothing stale
+    # may be served either
+    assert index is None
+
+
+def test_state_reports_fresh_then_stale(tmp_path):
+    conn, doc = _seed(tmp_path)
+    vectorcache.build(conn, "pages", "embed-x")
+    state = vectorcache.state(conn, "embed-x")
+    assert state["pages"]["state"] == "fresh"
+    assert state["records"]["state"] == "missing"
+    assert state["records"]["rows"] == 0
+
+    page = db.add_page(conn, doc, 2)
+    db.add_chunk(conn, doc, page, 0, "Goa outra vez", pack([0.0, 1.0]),
+                 embed_model="embed-x")
+    conn.commit()
+    assert vectorcache.state(conn, "embed-x")["pages"]["state"] == "stale"
+
+
+def test_ensure_all_brings_every_kind_up(tmp_path):
+    conn, _ = _seed(tmp_path)
+    out = vectorcache.ensure_all(conn, "embed-x")
+    assert out["pages"] == "rebuilt"
+    assert vectorcache.ensure_all(conn, "embed-x")["pages"] == "fresh"

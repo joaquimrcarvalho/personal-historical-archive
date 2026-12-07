@@ -5092,6 +5092,14 @@ def scan_once(
         bib_stats = sync_bibliography(cfg, conn, verbose=verbose)
         for _doc_id, name, warning in bib_stats["warnings"]:
             print(f"  warning: {name}: {warning}", flush=True)
+        # The scan may have embedded chunks. Bring the memory-mapped vector
+        # cache up to date while the model lock is still held — incrementally
+        # when it only appended rows — so the next question does not pay a
+        # rebuild. A failure leaves the cache marked dirty: correct, just slow.
+        try:
+            vectorcache.ensure_all(conn, cfg.embed_model)
+        except Exception:  # noqa: BLE001 - a cache problem must not fail a scan
+            pass
         return {"scanned": len(files), "results": results}
     finally:
         conn.close()
@@ -5269,7 +5277,7 @@ def reindex_all(cfg: Config, client: ModelClient, verbose: bool = True,
                    or (note_report or {}).get("embedded"))
         if changed:
             try:
-                out["vector_cache"] = vectorcache.rebuild(conn, cfg.embed_model)
+                out["vector_cache"] = vectorcache.ensure_all(conn, cfg.embed_model)
             except Exception as err:  # noqa: BLE001 - the reindex itself succeeded
                 out["vector_cache_error"] = str(err)
         return out

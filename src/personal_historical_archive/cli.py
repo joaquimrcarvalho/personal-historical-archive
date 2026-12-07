@@ -1869,6 +1869,24 @@ def cmd_status(cfg: Config, args) -> None:
             print("  documents: none")
         print(f"  pages:     {s['pages_done']} extracted")
         print(f"  chunks:    {s['chunks']} indexed   ({s['chunks_embedded']} embedded)")
+        # Whether the next semantic question is fast (memory-mapped cache) or
+        # pays a rebuild. Read from the manifest + the dirty marker, so it costs
+        # a stat and one primary-key lookup, not a count over the chunks table.
+        try:
+            from . import vectorcache
+
+            cache = vectorcache.state(conn, cfg.embed_model)
+            parts = []
+            for kind in ("pages", "records", "notes"):
+                info = cache.get(kind) or {}
+                rows = info.get("rows") or 0
+                if not rows:
+                    parts.append(f"{kind}: none")
+                else:
+                    parts.append(f"{kind}: {rows:,} ({info.get('state')})")
+            print(f"  vectors:   " + "  ·  ".join(parts))
+        except Exception:  # noqa: BLE001 - status must not fail on the cache
+            pass
         other_models = [
             m for m in (s.get("chunk_models") or [])
             if (m["model"] or "") != (cfg.embed_model or "")
