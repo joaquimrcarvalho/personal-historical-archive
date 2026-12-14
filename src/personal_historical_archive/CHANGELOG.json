@@ -696,6 +696,18 @@
           "commit": "9f3df9ad7c2e"
         }
       ]
+    },
+    "0.55.4": {
+      "date": "2026-12-14",
+      "summary": "A finished document whose render cache holds no page image is now flagged in pha status, and named by pha render --status --missing, instead of surfacing only when its page is opened in the viewer.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "status",
+          "text": "flag finished documents whose render cache holds no page images",
+          "commit": "806302b5195f"
+        }
+      ]
     }
   }
 }
