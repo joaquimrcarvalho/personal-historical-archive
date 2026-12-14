@@ -708,6 +708,18 @@
           "commit": "806302b5195f"
         }
       ]
+    },
+    "0.56.0": {
+      "date": "2026-12-14",
+      "summary": "The notes index can no longer fall behind: every search refreshes it whatever the query reads, watch mode indexes a saved note, and an agent indexes the note it just wrote with pha notes index <name>.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "notes",
+          "text": "keep the notes index current on every search and on write",
+          "commit": "0949c8ea68df"
+        }
+      ]
     }
   }
 }
