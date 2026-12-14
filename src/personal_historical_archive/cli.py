@@ -271,23 +271,25 @@ def cmd_search(cfg: Config, args) -> None:
     client = _client(cfg, cfg.embed_base_url, cfg.embed_timeout_s)
     source = (getattr(args, "source", "all") or "all").lower()
     mode = (args.mode or cfg.default_mode or "hybrid").lower()
+    # The notes are memory, so they must be as current as the question — even
+    # when THIS query does not read them. A page-only or collection-scoped
+    # search is still a moment when the archive is being used, and the note
+    # added just before it must be indexed; tying the refresh to `--source`
+    # meant a researcher who always searched one collection never indexed a
+    # note at all. `ensure_indexed` probes read-only and writes only when a
+    # note actually changed, so an unchanged archive pays a hash pass.
     sync_note: str | None = None
-    if source in ("notes", "all"):
-        # The notes are memory, so they must be as current as the question: a
-        # conclusion written this morning has to be findable this afternoon,
-        # without the researcher remembering to run an index command. Cheap
-        # probe first (`ensure_indexed` writes only when a note changed).
-        try:
-            from . import notes as notes_memory
+    try:
+        from . import notes as notes_memory
 
-            sync_note = notes_memory.describe(notes_memory.ensure_indexed(
-                cfg,
-                embed_client=None if mode == "keyword" else client,
-                allow_embed=bool(getattr(args, "force", False)),
-                verbose=bool(getattr(args, "verbose", False)),
-            ))
-        except Exception as e:  # noqa: BLE001 - a stale index must not fail a query
-            sync_note = f"notes index could not be refreshed ({e})"
+        sync_note = notes_memory.describe(notes_memory.ensure_indexed(
+            cfg,
+            embed_client=None if mode == "keyword" else client,
+            allow_embed=bool(getattr(args, "force", False)),
+            verbose=bool(getattr(args, "verbose", False)),
+        ))
+    except Exception as e:  # noqa: BLE001 - a stale index must not fail a query
+        sync_note = f"notes index could not be refreshed ({e})"
     conn = db.connect(cfg.db_path, readonly=True)
     try:
         res = None
@@ -539,6 +541,22 @@ def cmd_notes(cfg: Config, args) -> None:
     action = getattr(args, "notes_cmd", None) or "list"
 
     if action == "index":
+        names = [str(n).strip() for n in (getattr(args, "names", None) or [])
+                 if str(n).strip()]
+        if names:
+            # A typo must not look like success: a name with neither a file nor
+            # an indexed row is reported before anything is written.
+            files = {p.stem for p in notes_memory.note_files(cfg)}
+            inspect = db.connect(cfg.db_path, readonly=True)
+            try:
+                indexed = {r["name"] for r in db.all_notes(inspect)}
+            finally:
+                inspect.close()
+            unknown = [n for n in names if n not in files and n not in indexed]
+            if unknown:
+                print("error: no note named " + ", ".join(repr(n) for n in unknown)
+                      + f" in {cfg.notes}", file=sys.stderr)
+                sys.exit(2)
         client = _client(cfg, cfg.embed_base_url, cfg.embed_timeout_s)
         try:
             conn = db.connect(cfg.db_path)
@@ -547,6 +565,7 @@ def cmd_notes(cfg: Config, args) -> None:
                     cfg, conn, embed_client=client,
                     force=bool(getattr(args, "force", False)),
                     verbose=not bool(getattr(args, "json", False)),
+                    only=names or None,
                 )
             finally:
                 conn.close()
@@ -557,6 +576,10 @@ def cmd_notes(cfg: Config, args) -> None:
             return
         if res.get("error"):
             print(f"! {res['error']}", file=sys.stderr)
+        if not res["indexed"] and not res["removed"]:
+            scope = "the named note(s)" if names else "notes"
+            print(f"{scope}: already up to date ({res['unchanged']} unchanged)")
+            return
         chunks = f" in {res.get('chunks', 0)} chunk(s)" if res.get("chunks") else ""
         print(f"notes: {res['indexed']} indexed ({res['embedded']} embedded"
               f"{chunks}, {res['text_only']} text-only), {res['removed']} removed, "
@@ -5473,6 +5496,9 @@ def main(argv: list[str] | None = None) -> None:
     nl.add_argument("--json", action="store_true")
     nl.set_defaults(fn=cmd_notes)
     ni = nsub.add_parser("index", help="index notes/ for search (incremental)")
+    ni.add_argument("names", nargs="*", metavar="NAME",
+                    help="only these notes (file stem, without .md); default: every "
+                         "note that was added or changed — use this after writing one")
     ni.add_argument("--force", action="store_true",
                     help="re-index and re-embed every note")
     ni.add_argument("--json", action="store_true")

@@ -103,25 +103,26 @@ def make_server(cfg: Config) -> FastMCP:
         if mode not in ("hybrid", "keyword", "semantic"):
             mode = "hybrid"
         limit = max(1, min(int(limit), 50))
-        # The notes must be current before the query: a conclusion written this
-        # morning has to be findable now, without the user running an indexer.
-        # `ensure_indexed` probes read-only and writes only when a note changed;
-        # a failure here degrades the query, never fails it.
+        # The notes must be current before the query — whatever this query reads.
+        # A page-only or collection-scoped search is still a moment when the
+        # archive is being used, and a note written just before it has to be
+        # indexed; tying the refresh to `source` let the index stay stale
+        # whenever an agent searched only pages. `ensure_indexed` probes
+        # read-only and writes only when a note changed; a failure here degrades
+        # the query, never fails it.
         search_note: str | None = None
-        source_name = (source or "all").lower()
-        if source_name in ("notes", "all"):
-            note_client = (None if mode == "keyword" else
-                           ModelClient(cfg.embed_base_url,
-                                       timeout_s=cfg.embed_timeout_s))
-            try:
-                search_note = notes_memory.describe(notes_memory.ensure_indexed(
-                    cfg, embed_client=note_client, allow_embed=allow_embed,
-                ))
-            except Exception as e:  # noqa: BLE001 - a stale index must not fail a query
-                search_note = f"notes index could not be refreshed ({e})"
-            finally:
-                if note_client is not None:
-                    note_client.close()
+        note_client = (None if mode == "keyword" else
+                       ModelClient(cfg.embed_base_url,
+                                   timeout_s=cfg.embed_timeout_s))
+        try:
+            search_note = notes_memory.describe(notes_memory.ensure_indexed(
+                cfg, embed_client=note_client, allow_embed=allow_embed,
+            ))
+        except Exception as e:  # noqa: BLE001 - a stale index must not fail a query
+            search_note = f"notes index could not be refreshed ({e})"
+        finally:
+            if note_client is not None:
+                note_client.close()
         conn = db.connect(cfg.db_path, readonly=True)   # query tool: no DDL on connect
         client = ModelClient(cfg.embed_base_url, timeout_s=cfg.embed_timeout_s)
         try:

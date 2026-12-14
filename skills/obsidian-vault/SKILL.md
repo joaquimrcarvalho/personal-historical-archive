@@ -62,6 +62,19 @@ sync_policy: archive-note-is-source-of-truth
 Never invent an archive hash: compute it from the archive note at the moment
 the vault note is created or updated.
 
+**If you write or change the archive note itself** (`<archive>/notes/<name>.md`
+— new note, or an edit the vault note mirrors), index it so pha search can find
+it, and do it in the same step:
+
+```bash
+pha notes index <name>          # the file stem, no .md
+```
+
+A note that is not indexed is memory the archive cannot use: a later question
+sees the old text or nothing at all. `pha search` also syncs changed notes, but
+the write itself is the moment the two can drift, and indexing a named note
+takes a second.
+
 ### Checking for stale vault notes
 
 Use the bundled script — it talks to Obsidian's Local REST API, so it takes the

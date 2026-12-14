@@ -451,3 +451,28 @@ def test_pha_records_browses_and_filters(tmp_path):
 
     assert "error" in fns["pha_records"](field="place")
     assert "error" in fns["pha_records"](document_id=999)
+
+
+def test_pha_search_indexes_notes_even_for_a_pages_only_query(tmp_path):
+    """The notes refresh is not tied to `source` any more.
+
+    It used to run only when the query itself read notes, so an agent that
+    always searched pages (or one collection) never indexed a note at all: the
+    note was written, the DB stayed stale, and the next question did not find
+    it. A query is a moment when the archive is used, whatever it reads.
+    """
+    cfg = _make_config(tmp_path)
+    cfg.ensure_dirs()
+    (cfg.notes / "fresh.md").write_text(
+        "---\ntitle: Fresh\n---\n\nA conclusion written just now.\n",
+        encoding="utf-8")
+    search_fn = _tools(mcp_server.make_server(cfg))["pha_search"]
+
+    res = search_fn(query="Fresh", mode="keyword", source="pages")
+    assert "1 note(s) indexed" in (res["note"] or "")
+
+    conn = db.connect(cfg.db_path)
+    try:
+        assert [r["name"] for r in db.all_notes(conn)] == ["fresh"]
+    finally:
+        conn.close()

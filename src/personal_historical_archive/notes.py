@@ -38,25 +38,27 @@ EXCLUDED_NAMES = frozenset({"readme.md"})
 NOTE_TEXT_CHARS = 20000
 
 
-def note_files(cfg) -> list[Path]:
-    """The research notes: top-level `*.md`, sorted by name.
+def is_note_file(path: Path) -> bool:
+    """Is this one of the research notes? (The one rule the watcher shares.)
 
-    Deliberately not recursive. `notes/` may hold tool state in subfolders
-    (`notes/copilot/copilot-conversations/…`, `.obsidian/`), and those are not
-    the researcher's conclusions. A leading `_` or `.` marks a template or a
-    partial draft, like the `_sample.md` convention elsewhere in the archive.
+    Deliberately top-level only. `notes/` may hold tool state in subfolders
+    (`notes/copilot/…`, `.obsidian/`), and those are not the researcher's
+    conclusions. A leading `_` or `.` marks a template or a partial draft, like
+    the `_sample.md` convention elsewhere in the archive.
     """
+    name = path.name
+    return (path.suffix.lower() == ".md"
+            and name.lower() not in EXCLUDED_NAMES
+            and not name.startswith(("_", ".")))
+
+
+def note_files(cfg) -> list[Path]:
+    """The research notes: top-level `*.md`, sorted by name."""
     root = Path(cfg.notes)
     if not root.is_dir():
         return []
-    out: list[Path] = []
-    for path in sorted(root.glob("*.md")):
-        if not path.is_file():
-            continue
-        if path.name.lower() in EXCLUDED_NAMES or path.name.startswith(("_", ".")):
-            continue
-        out.append(path)
-    return out
+    return [path for path in sorted(root.glob("*.md"))
+            if path.is_file() and is_note_file(path)]
 
 
 def note_title(text: str, fallback: str) -> str:
@@ -150,19 +152,26 @@ def _rows(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     return {row["name"]: row for row in db.all_notes(conn)}
 
 
-def plan(cfg, conn: sqlite3.Connection, force: bool = False) -> dict:
+def plan(cfg, conn: sqlite3.Connection, force: bool = False,
+         only: list[str] | None = None) -> dict:
     """What indexing would do, without writing: {changed, removed, unchanged}.
+
+    `only` restricts the walk to those note names, so indexing one note really
+    touches one file instead of hashing the whole folder.
 
     Change is decided by **content** (sha256), not mtime: restoring a note from
     a backup, or a sync tool touching it, must not re-embed 40 kB of text for
     nothing. `force` re-indexes every note regardless.
     """
     rows = _rows(conn)
+    wanted = {str(n).strip() for n in (only or []) if str(n).strip()} or None
     changed: list[dict] = []
     unchanged = 0
     seen: set[str] = set()
     for path in note_files(cfg):
         name = path.stem
+        if wanted is not None and name not in wanted:
+            continue
         seen.add(name)
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -185,13 +194,21 @@ def plan(cfg, conn: sqlite3.Connection, force: bool = False) -> dict:
             "sha256": sha,
             "text": text,
         })
-    removed = [row for name, row in rows.items() if name not in seen]
+    removed = [row for name, row in rows.items()
+               if name not in seen and (wanted is None or name in wanted)]
     return {"changed": changed, "removed": removed, "unchanged": unchanged}
 
 
 def index_notes(cfg, conn: sqlite3.Connection, embed_client: ModelClient | None = None,
-                force: bool = False, verbose: bool = False) -> dict:
+                force: bool = False, verbose: bool = False,
+                only: list[str] | None = None) -> dict:
     """Bring the notes index up to date. Returns a small report dict.
+
+    `only` (a list of note names, i.e. file stems) restricts the pass to those
+    notes — what an agent that has just written one needs: index *that* note
+    without re-checking the other 200, and without waiting for the next search
+    to notice it. A listed note that no longer has a file is removed from the
+    index, exactly as a full pass would.
 
     Order matters, for the same reason as `index_document`: vectors are
     computed **before** any row is written. A note whose text changed has no
@@ -213,9 +230,10 @@ def index_notes(cfg, conn: sqlite3.Connection, embed_client: ModelClient | None 
                 "text_only": 0, "unchanged": 0, "chunks": 0,
                 "error": "notes table not created"}
 
-    work = plan(cfg, conn, force=force)
+    work = plan(cfg, conn, force=force, only=only)
     changed = work["changed"]
     removed = work["removed"]
+    wanted = {str(n).strip() for n in (only or []) if str(n).strip()}
     embed_error: str | None = None
     to_embed = list(changed)
     missing: list[sqlite3.Row] = []
@@ -225,6 +243,10 @@ def index_notes(cfg, conn: sqlite3.Connection, embed_client: ModelClient | None 
         # `missing`; embedding the two groups together would embed it twice.
         changed_ids = {item["name"] for item in changed}
         missing = [r for r in missing if r["name"] not in changed_ids]
+        if wanted:
+            missing = [r for r in missing if r["name"] in wanted]
+            # Only the named notes' text is loaded above, so their chunking and
+            # embedding is the whole job of a targeted pass.
         to_embed = to_embed + [{"name": r["name"], "text": r["text"], "id": r["id"]}
                                for r in missing]
 

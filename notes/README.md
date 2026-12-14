@@ -29,10 +29,16 @@ again, instead of being re-derived.
   note is a conclusion, not a source.
 - `pha search "…" --source notes` searches the notes alone: *"what have I
   already concluded about this?"*
-- Freshness is automatic: a search indexes whatever notes changed since last
-  time (only the changed ones). `pha notes index` forces the pass,
-  `pha notes show <name>` prints one note, `pha status` reports how much of
-  this folder is searchable.
+- Freshness is automatic: **every** search indexes whatever notes were added,
+  changed or deleted since last time (only those), even a search that only reads
+  pages. `pha scan --watch` also watches this folder and indexes a save as it
+  happens.
+- **After writing or changing a note, index it** — `pha notes index <name>`
+  (the file stem, e.g. `pha notes index zumbae-tchamp-pa-identification`). It
+  takes a second and makes the note findable by the very next question, instead
+  of waiting for a search to notice it. `pha notes index` with no name indexes
+  every changed note; `pha notes show <name>` prints one;
+  `pha status` reports how much of this folder is searchable.
 - Keep one note per subject with a **stable, descriptive file name**
   (`zumbae-tchamp-pa-identification.md`, `taprobana.md`): the file stem is the
   note's identity in search and in the view. `README.md` and files starting

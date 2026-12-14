@@ -5457,6 +5457,55 @@ class _WatchHandler(FileSystemEventHandler):
             print(f"scan failed: {e}")
 
 
+class _NotesWatchHandler(FileSystemEventHandler):
+    """Keep the notes index current while a watch session runs.
+
+    A note is memory only if a later question can see it, and a watcher runs for
+    hours: a note an agent saves at noon must not wait for the next search to
+    become findable. This indexes text only — no embedding model is loaded here,
+    because the scan owns a model server and the next search fills the vectors
+    in — so a save costs a few milliseconds and no lock.
+    """
+
+    def __init__(self, cfg: Config, debounce_s: float = 2.0) -> None:
+        self.cfg = cfg
+        self.debounce_s = max(0.5, debounce_s / 4)
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+
+    def on_any_event(self, event) -> None:
+        if event.is_directory:
+            return
+        path = Path(event.src_path)
+        # Top-level notes only: the same rule `note_files` applies to the index,
+        # so a save in `notes/copilot/` cannot trigger an endless reindex.
+        if path.parent != Path(self.cfg.notes):
+            return
+        if not notes_memory.is_note_file(path):
+            return
+        with self._lock:
+            if self._timer:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.debounce_s, self._run)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _run(self) -> None:
+        try:
+            conn = db.connect(self.cfg.db_path)
+            try:
+                res = notes_memory.index_notes(self.cfg, conn, embed_client=None,
+                                               verbose=False)
+            finally:
+                conn.close()
+        except Exception as e:  # keep the watcher alive
+            print(f"notes index failed: {e}", flush=True)
+            return
+        if res.get("changed") or res.get("removed"):
+            print(f"  notes: {res['changed']} indexed, {res['removed']} removed "
+                  f"(text-only until the next search embeds them)", flush=True)
+
+
 def watch(
     cfg: Config,
     client: ModelClient,
@@ -5472,10 +5521,19 @@ def watch(
     observer = Observer()
     observer.schedule(handler, str(cfg.dropbox), recursive=True)
     observer.start()
-    print(f"Watching {cfg.dropbox} (debounce {debounce_s:.0f}s). Ctrl+C to stop.")
+    # The notes are the archive's memory; index them as they are written, not
+    # only when a search happens to look at them.
+    notes_observer = Observer()
+    notes_observer.schedule(_NotesWatchHandler(cfg, debounce_s), str(cfg.notes),
+                            recursive=False)
+    notes_observer.start()
+    print(f"Watching {cfg.dropbox} and {cfg.notes} (debounce {debounce_s:.0f}s). "
+          f"Ctrl+C to stop.")
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
         observer.stop()
+        notes_observer.stop()
     observer.join()
+    notes_observer.join()

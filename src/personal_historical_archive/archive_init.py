@@ -618,6 +618,18 @@ later `pha search` (a note hit is marked `kind: "note"`). Keep one note per
 subject with a stable, descriptive file name; `README.md` and `_`-prefixed files
 are not indexed. Search them with `pha search "…" --source notes`.
 
+**After writing or changing a note, index it** — the write and the index are
+two steps, and a note nobody indexed is memory the archive cannot use:
+
+    pha notes index <name>        # the file stem, no .md
+
+It takes a second and makes the note findable by the next question; `pha notes
+index` alone indexes every changed note. `pha search` also syncs changed notes
+on every query (and `pha scan --watch` watches this folder), but indexing at
+write time is what keeps a note written in one session visible in the next tool.
+A note indexed while the embedding server is busy is text-only until the next
+search can embed it; `pha reindex --source notes` forces the embeddings.
+
 Cite the source document + page **and the variant**, and link the served page
 viewer so a reader can page forward and back:
 

@@ -468,10 +468,15 @@ pha encode --doc 78 --page 195 --unpin        # release, keep the record
   them, `--source pages|records` excludes them. A note hit is `kind: "note"`
   with `note`/`title`/`path` and **no** `document_id`/`page_no` — it is never a
   document (no `documents` row, no synthetic page, no export, no bundle).
-  `pha search` re-indexes changed notes automatically before querying (it
-  writes only when something changed), `pha notes index` does it explicitly,
-  `pha reindex --source notes|all` adds their embeddings, and `pha status`
-  reports `notes: N indexed of M ... (K embedded in C chunks)`.
+  **Every** `pha search` re-indexes changed notes before querying — even a
+  page-only or collection-scoped one, so the memory cannot go stale just because
+  the query never read it — and writes only when something changed.
+  `pha scan --watch` also watches `notes/` and indexes a save as it happens.
+  After writing a note, an agent should index it explicitly rather than rely on
+  the next query: `pha notes index <name>` (one note, a second or two);
+  `pha notes index` alone indexes every changed note; `pha reindex --source
+  notes|all` adds the embeddings; and `pha status` reports
+  `notes: N indexed of M ... (K embedded in C chunks)`.
 - **A note is embedded chunk by chunk, not whole.** The embedding endpoint
   silently truncates an input longer than the model's window (2048 tokens for
   the shipped nomic), and most research notes are longer than that, so a

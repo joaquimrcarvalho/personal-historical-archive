@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import time
+
+import pytest
 from types import SimpleNamespace
 
 from personal_historical_archive import cli
@@ -16,6 +18,28 @@ from personal_historical_archive import db
 from personal_historical_archive import notes as notes_memory
 from personal_historical_archive.config import Config
 from personal_historical_archive.search import search
+
+
+class _OfflineEmbed:
+    """A model client with no server and nothing to probe.
+
+    The CLI paths under test create a real ModelClient; against a dead endpoint
+    its window discovery retries for seconds. This fails instantly, so the
+    pass degrades to text-only exactly as it would with the server down.
+    """
+
+    def embed(self, *a, **k):
+        from personal_historical_archive.model_client import ModelError
+
+        raise ModelError("embedding server offline")
+
+    def close(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _offline_embed(monkeypatch):
+    monkeypatch.setattr(cli, "_client", lambda *a, **k: _OfflineEmbed())
 
 
 def _make_cfg(tmp_path) -> Config:
@@ -27,6 +51,11 @@ def _make_cfg(tmp_path) -> Config:
         "  notes: notes\n"
         "  palaeographers: palaeographers\n  editors: editors\n  encoders: encoders\n"
         "  models: models\n  prompts: prompts\n  db: archive.db\n"
+        # A dead embedding endpoint: the CLI paths under test must never reach
+        # a real LM Studio (the assertions do not depend on vectors), and a
+        # cold model load would make the suite take seconds per test.
+        "embeddings:\n  base_url: http://127.0.0.1:1/v1\n"
+        "  model: embed-x\n  timeout_s: 1\n"
     )
     cfg = Config.load(root)
     cfg.ensure_dirs()
@@ -469,3 +498,121 @@ def test_an_archive_from_before_chunking_is_reported_as_needing_chunks(tmp_path)
         assert db.notes_stats(conn)["embedded"] == 1
     finally:
         conn.close()
+
+
+# --------------------------------------------------------------- automatic indexing
+
+def test_index_notes_can_be_limited_to_named_notes(tmp_path):
+    """An agent that just wrote one note indexes that note, not the folder."""
+    cfg = _make_cfg(tmp_path)
+    _write_note(cfg, "one", "# One\n\nfirst\n")
+    _write_note(cfg, "two", "# Two\n\nsecond\n")
+    conn = db.connect(cfg.db_path)
+    try:
+        res = notes_memory.index_notes(cfg, conn, only=["one"])
+        assert res["changed"] == 1
+        assert [r["name"] for r in db.all_notes(conn)] == ["one"]
+        # the other note is still pending, not silently considered done
+        assert notes_memory.stats(cfg, conn)["stale"] == 1
+    finally:
+        conn.close()
+
+
+def test_indexing_a_named_note_that_vanished_removes_it(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    _write_note(cfg, "gone", "# Gone\n\nbody\n")
+    _index(cfg)
+    (cfg.notes / "gone.md").unlink()
+    conn = db.connect(cfg.db_path)
+    try:
+        res = notes_memory.index_notes(cfg, conn, only=["gone"])
+        assert res["removed"] == 1
+        assert db.all_notes(conn) == []
+    finally:
+        conn.close()
+
+
+def test_pages_only_search_still_indexes_notes(tmp_path, capsys):
+    """The regression: the refresh used to be tied to `--source` including
+    notes, so a researcher who always searched one collection (or only pages)
+    never indexed a note at all."""
+    cfg = _make_cfg(tmp_path)
+    _write_note(cfg, "fresh", "# Fresh\n\nA conclusion written this morning.\n")
+
+    cli.cmd_search(cfg, _search_args(query="Fresh", source="pages"))
+    data = json.loads(capsys.readouterr().out)
+    assert "1 note(s) indexed" in (data["note"] or "")
+
+    conn = db.connect(cfg.db_path)
+    try:
+        assert [r["name"] for r in db.all_notes(conn)] == ["fresh"]
+    finally:
+        conn.close()
+
+
+def test_cli_notes_index_accepts_names(tmp_path, capsys):
+    cfg = _make_cfg(tmp_path)
+    _write_note(cfg, "one", "# One\n\nfirst\n")
+    _write_note(cfg, "two", "# Two\n\nsecond\n")
+
+    cli.cmd_notes(cfg, SimpleNamespace(notes_cmd="index", names=["one"], force=False,
+                                      json=False))
+    assert "1 indexed" in capsys.readouterr().out
+    conn = db.connect(cfg.db_path)
+    try:
+        assert [r["name"] for r in db.all_notes(conn)] == ["one"]
+    finally:
+        conn.close()
+
+
+def test_cli_notes_index_rejects_an_unknown_name(tmp_path, capsys):
+    cfg = _make_cfg(tmp_path)
+    _write_note(cfg, "one", "# One\n\nfirst\n")
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_notes(cfg, SimpleNamespace(notes_cmd="index", names=["nope"],
+                                          force=False, json=False))
+    assert exc.value.code == 2
+    assert "no note named 'nope'" in capsys.readouterr().err
+    conn = db.connect(cfg.db_path)
+    try:
+        assert db.all_notes(conn) == []
+    finally:
+        conn.close()
+
+
+def test_the_watcher_indexes_a_saved_note(tmp_path):
+    from personal_historical_archive.ingest import _NotesWatchHandler
+
+    cfg = _make_cfg(tmp_path)
+    handler = _NotesWatchHandler(cfg)
+    _write_note(cfg, "watched", "# Watched\n\nSaved while watching.\n")
+    handler._run()
+    conn = db.connect(cfg.db_path)
+    try:
+        assert [r["name"] for r in db.all_notes(conn)] == ["watched"]
+    finally:
+        conn.close()
+
+
+def test_the_watcher_ignores_subfolders_and_templates(tmp_path):
+    from personal_historical_archive.ingest import _NotesWatchHandler
+
+    cfg = _make_cfg(tmp_path)
+    handler = _NotesWatchHandler(cfg)
+
+    class _Event:
+        is_directory = False
+
+        def __init__(self, path):
+            self.src_path = str(path)
+
+    for path in (cfg.notes / "sub" / "tool.md",        # subfolder: tool state
+                 cfg.notes / "_draft.md",              # template
+                 cfg.notes / "README.md",              # instructions
+                 cfg.notes / "note.txt"):              # not markdown
+        handler.on_any_event(_Event(path))
+        assert handler._timer is None, f"{path} must not schedule an index pass"
+
+    handler.on_any_event(_Event(cfg.notes / "real.md"))
+    assert handler._timer is not None
+    handler._timer.cancel()

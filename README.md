@@ -1335,9 +1335,10 @@ pha search [QUERY] [--mode hybrid|keyword|semantic] [--source pages|records|note
                                 #   --source all (default) = pages + records + notes. A note hit is
                                 #   kind:"note" (no document_id/page_no): the note is your own earlier
                                 #   conclusion, marked as memory, never mixed in as evidence
-pha notes [list|index|show NAME] [--force] [--json]
+pha notes [list|index [NAME…]|show NAME] [--force] [--json]
                                 #   the notes/ folder as searchable memory: list what is indexed,
-                                #   (re)index it, print one note. `pha search` also indexes on demand
+                                #   (re)index everything changed or just the named notes, print one
+                                #   note. `pha search` also syncs notes on every query
 pha page DOC PAGE [--edited]    # print the FULL text of one page (doc = id or filename substring)
                                 #   --edited reads the edited/translated variant; when there is
                                 #   none it names the pass that produces it (`pha edit --path …`);
@@ -1852,11 +1853,15 @@ So pha indexes the notes beside the pages: `pha search "Timor"` (the default
 alone ("what have I already concluded about this?"), `--source pages` excludes
 them.
 
-- **Freshness is automatic.** `pha search` checks the notes folder first and
-  indexes what changed (a note you wrote a minute ago is already findable). It
-  writes only when something actually changed; `pha notes index` does the same
-  thing explicitly, and `pha reindex --source notes` (or `all`) adds their
-  embeddings.
+- **Freshness is automatic.** Every `pha search` — whatever it searches —
+  checks the notes folder first and indexes what was added, changed or deleted
+  (a note written a minute ago is already findable), so the index cannot go
+  stale just because a query only read pages. It writes only when something
+  actually changed. `pha scan --watch` also watches `notes/` and indexes a save
+  as it happens. An agent that has just written a note can say so explicitly:
+  `pha notes index <name>` indexes that one note; `pha notes index` alone
+  indexes every changed note, and `pha reindex --source notes` (or `all`) adds
+  their embeddings.
 - **They are never documents.** No `documents` row, no synthetic page, no
   export, no bundle: `pha status` shows them on their own line and
   `pha list`/`pha export`/`pha scan` never touch them.

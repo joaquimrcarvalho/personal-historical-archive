@@ -482,6 +482,36 @@ conversation with the researcher instead of a re-derivation of their past work.
 - If there are no note hits, do not invent an "I also checked the notes" line;
   just answer from the sources.
 
+### 0b. After writing a note, index it
+
+When the work of a session produces a note in `<archive>/notes/` (an
+identification, a rejected hypothesis, a synthesis of several hits), **index it
+before you rely on it or finish**:
+
+```
+pha notes index <name>          # the file stem, e.g. zumbae-tchamp-pa-identification
+```
+
+Why this is required and not automatic-only:
+
+- `pha search` does sync changed notes before querying — every search, not just
+  one that reads notes — so the next question in this session finds the note.
+  But a note written at 11:00 and asked about at 15:00 in another tool (an
+  editor reading the DB directly, `pha serve`, a second machine) is invisible
+  until something triggers the index. Indexing at write time closes that gap.
+- The remaining model-side gap is embeddings: a note is indexed **text-only**
+  when the embedding server is busy (a running scan) or unreachable, and its
+  vectors are filled by the next search that can reach the server, or by
+  `pha reindex --source notes`. If the user is about to rely on *meaning*
+  rather than wording, say so or run the reindex.
+- `pha notes index` with no name indexes every changed note; with one or more
+  names it indexes only those. `README.md`, `_`-prefixed files and subfolders
+  are not notes and are never indexed — if you wrote one of those by mistake,
+  the search will not find it.
+
+State the indexing in the reply when you write a note ("indexed
+`<name>` for search"), so the user knows the memory is current.
+
 ### 1. Run the search and present hits numbered
 
 After `pha search "…"` (or `pha_search`), list every hit as
@@ -634,6 +664,8 @@ Every substantive claim should cite the source it came from:
       were read as a tie rather than a ranking.
 - [ ] The notes were searched for the subject, and any note hits were
       **offered to the user** before being folded into an answer.
+- [ ] A note written or changed in this session was indexed
+      (`pha notes index <name>`) before it was cited or the turn ended.
 - [ ] A note that was used is reported as an earlier conclusion, kept separate
       from the source evidence, and verified against the page where it matters.
 - [ ] Search results presented **numbered**, with document, page, variant.
@@ -2279,6 +2311,19 @@ sync_policy: archive-note-is-source-of-truth
 
 Never invent an archive hash: compute it from the archive note at the moment
 the vault note is created or updated.
+
+**If you write or change the archive note itself** (`<archive>/notes/<name>.md`
+— new note, or an edit the vault note mirrors), index it so pha search can find
+it, and do it in the same step:
+
+```bash
+pha notes index <name>          # the file stem, no .md
+```
+
+A note that is not indexed is memory the archive cannot use: a later question
+sees the old text or nothing at all. `pha search` also syncs changed notes, but
+the write itself is the moment the two can drift, and indexing a named note
+takes a second.
 
 ### Checking for stale vault notes
 
