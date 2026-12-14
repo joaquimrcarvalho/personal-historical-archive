@@ -343,3 +343,110 @@ def test_age_str_formats():
     assert cli._age_str(12 * 60) == "12m"
     assert cli._age_str(4 * 3600 + 17 * 60) == "4h17m"
     assert cli._age_str(3 * 86400) == "3d"
+
+
+def _add_done_doc(conn, cfg, name="a.pdf", pages=3, renders=False):
+    """A `done` document with N page rows, optionally with one cached image."""
+    col = cfg.dropbox / "collections" / "CAT"
+    col.mkdir(parents=True, exist_ok=True)
+    src = col / name
+    src.write_bytes(b"%PDF " + name.encode())
+    sha = sha256_of(src)
+    doc_id = _db.add_document(conn, filename=name, path=str(src), sha256=sha,
+                              size_bytes=1, mtime=1, kind="pdf", now=time.time(),
+                              dir_path="collections/CAT")
+    _db.update_document(conn, doc_id, page_count=pages)
+    for n in range(1, pages + 1):
+        _db.add_page(conn, doc_id, n)
+    if renders:
+        rdir = cfg.renders / sha
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "p001.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    _db.set_document_status(conn, doc_id, "done")
+    conn.commit()
+    return doc_id
+
+
+def test_status_flags_a_done_document_with_no_page_images(tmp_path, capsys):
+    """A finished document whose render cache holds no image is reported per
+    document, with the repair command on its own line — the image twin of the
+    missing-library warning, so the loss surfaces before the page is opened."""
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    conn = _db.connect(cfg.db_path)
+    doc_id = _add_done_doc(conn, cfg, "noimg.pdf", pages=4)
+    _add_done_doc(conn, cfg, "hasimg.pdf", pages=2, renders=True)
+    conn.close()
+
+    cli.cmd_status(cfg, SimpleNamespace())
+    out = capsys.readouterr().out
+    assert "⚠ no page images" in out
+    assert f"⚠ no page images for #{doc_id} — run `pha render --doc {doc_id}`" in out
+    assert "1 finished document(s) with no page image (4 p)" in out
+    # the document that HAS an image is not flagged
+    assert out.count("⚠ no page images for #") == 1
+
+
+def test_status_does_not_flag_a_processing_document_without_images(tmp_path, capsys):
+    """Handed out before its first scan: no images here by design, not a loss."""
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    col = cfg.dropbox / "collections" / "CAT"
+    col.mkdir(parents=True)
+    src = col / "sent.pdf"
+    src.write_bytes(b"%PDF sent")
+    conn = _db.connect(cfg.db_path)
+    doc_id = _db.add_document(conn, filename="sent.pdf", path=str(src),
+                              sha256=sha256_of(src), size_bytes=1, mtime=1,
+                              kind="pdf", now=time.time(), dir_path="collections/CAT")
+    _db.update_document(conn, doc_id, page_count=10)
+    _db.set_document_status(conn, doc_id, "processing")
+    conn.commit()
+    conn.close()
+
+    cli.cmd_status(cfg, SimpleNamespace())
+    out = capsys.readouterr().out
+    assert "no page images" not in out
+    assert "renders:" not in out
+
+
+def test_status_json_lists_missing_renders(tmp_path, capsys):
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    conn = _db.connect(cfg.db_path)
+    doc_id = _add_done_doc(conn, cfg, "noimg.pdf", pages=3)
+    conn.close()
+
+    cli.cmd_status(cfg, SimpleNamespace(json=True))
+    data = json.loads(capsys.readouterr().out)
+    assert data["renders_missing"] == [
+        {"doc_id": doc_id, "filename": "noimg.pdf",
+         "dir_path": "collections/CAT", "pages": 3}
+    ]
+
+
+def test_render_missing_report_names_each_document(tmp_path):
+    from personal_historical_archive.render_maintenance import missing_renders_report
+
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    conn = _db.connect(cfg.db_path)
+    doc_id = _add_done_doc(conn, cfg, "gone.pdf", pages=7)
+    text = missing_renders_report(cfg, conn)
+    conn.close()
+
+    assert "1 document(s), 7 page(s)" in text
+    assert f"#{doc_id}" in text and "gone.pdf" in text
+    assert f"rebuild: pha render --doc {doc_id}" in text
+
+
+def test_render_missing_report_is_quiet_when_nothing_is_missing(tmp_path):
+    from personal_historical_archive.render_maintenance import missing_renders_report
+
+    cfg = _make_cfg(tmp_path)
+    cfg.ensure_dirs()
+    conn = _db.connect(cfg.db_path)
+    _add_done_doc(conn, cfg, "ok.pdf", pages=2, renders=True)
+    text = missing_renders_report(cfg, conn)
+    conn.close()
+    assert text.startswith("no page images missing")

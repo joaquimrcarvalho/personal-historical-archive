@@ -1795,6 +1795,18 @@ def cmd_status(cfg: Config, args) -> None:
         except Exception:  # noqa: BLE001 - status must never fail over this
             lib_missing = {}
 
+        # A `done` document whose render cache holds NO page image: the archive
+        # has the text but the viewer has no picture for any page, and nothing
+        # re-derives the cache once the document is finished (a hand-over ships
+        # text only; a cache pruned for disk stays pruned). Same shape as the
+        # library check above, and reported the same way.
+        try:
+            from .render_maintenance import render_missing_documents
+            render_missing = {m["id"]: m
+                              for m in render_missing_documents(cfg, conn)}
+        except Exception:  # noqa: BLE001 - status must never fail over this
+            render_missing = {}
+
         if getattr(args, "json", False):
             # The same numbers the text report below shows, from the same computation —
             # so an agent or a view never has to re-derive "what is not scanned yet"
@@ -1855,6 +1867,11 @@ def cmd_status(cfg: Config, args) -> None:
                     {"doc_id": i, "filename": m["filename"], "dir_path": m["dir_path"],
                      "reason": m.get("reason", "folder")}
                     for i, m in sorted(lib_missing.items())
+                ],
+                "renders_missing": [
+                    {"doc_id": i, "filename": m["filename"], "dir_path": m["dir_path"],
+                     "pages": m["pages"]}
+                    for i, m in sorted(render_missing.items())
                 ],
             }, ensure_ascii=False, indent=2))
             return
@@ -1927,6 +1944,10 @@ def cmd_status(cfg: Config, args) -> None:
             print(f"  new:       {total_new} file(s) not yet scanned")
         if total_hold:
             print(f"  inbox:     {total_hold} file(s) on hold (not scanned)")
+        if render_missing:
+            missing_pages = sum(m["pages"] for m in render_missing.values())
+            print(f"  renders:   {len(render_missing)} finished document(s) with no "
+                  f"page image ({missing_pages:,} p) — `pha render --status --missing`")
 
         keys = sorted(set(archived) | set(unscanned), key=lambda k: (k == "(root)", k))
         if keys:
@@ -1981,6 +2002,10 @@ def cmd_status(cfg: Config, args) -> None:
                             meta.append("⚠ transcription missing")
                         else:
                             meta.append("⚠ library folder missing")
+                    if d["id"] in render_missing:
+                        # `done` with text, but no page image for any page: the
+                        # viewer would show the transcription and no picture.
+                        meta.append("⚠ no page images")
                     meta.append(f"updated {_fmt_ts(d['updated_at'])}")
                     age = time.time() - (d["updated_at"] or 0)
                     if d["status"] == "processing" and age >= _STALL_STATUS_S:
@@ -1998,6 +2023,10 @@ def cmd_status(cfg: Config, args) -> None:
                         print(_fit(f"        ⚠ {what} for "
                                    f"#{d['id']} — run `pha export --doc {d['id']}`",
                                    width))
+                    if d["id"] in render_missing:
+                        # Same rule: the repair command on its own line.
+                        print(_fit(f"        ⚠ no page images for #{d['id']} — "
+                                   f"run `pha render --doc {d['id']}`", width))
                 if unscanned.get(key):
                     names = unscanned[key]
                     prefix = f"    ~ {len(names)} new  ("
@@ -3477,14 +3506,21 @@ def cmd_render(cfg: Config, args) -> None:
     comes back from the worker. Missing images are rebuilt locally (no transfer,
     no model call) at the READING resolution: they are for looking at, not for a
     model to read (see render_cache.py). `--downscale` reduces a cache that is
-    still at the model resolution; `--status` reports where the cache stands."""
+    still at the model resolution; `--status` reports where the cache stands, and
+    `--missing` names the finished documents whose cache holds no image at all."""
     from .ingest import _render_image_count, render_document_pages
     from .render_maintenance import status_report
 
-    if getattr(args, "status", False):
+    if getattr(args, "status", False) or getattr(args, "missing", False):
+        from .render_maintenance import missing_renders_report
         conn = db.connect(cfg.db_path, readonly=True)
         try:
-            print(status_report(cfg, conn))
+            if getattr(args, "status", False):
+                print(status_report(cfg, conn))
+            if getattr(args, "missing", False):
+                if getattr(args, "status", False):
+                    print()
+                print(missing_renders_report(cfg, conn))
         finally:
             conn.close()
         return
@@ -5813,6 +5849,9 @@ def main(argv: list[str] | None = None) -> None:
                     help="report what would be rendered/downscaled; write nothing")
     rn.add_argument("--status", action="store_true",
                     help="report the cache by resolution, and the free disk space")
+    rn.add_argument("--missing", action="store_true",
+                    help="name the finished documents that have no page image at all "
+                         "(each rebuilds with --doc N; combine with --status for both)")
     rn.add_argument("--downscale", action="store_true",
                     help="reduce full-resolution page images to the reading dpi "
                          "(render.reading_dpi / extraction.reading_dpi)")

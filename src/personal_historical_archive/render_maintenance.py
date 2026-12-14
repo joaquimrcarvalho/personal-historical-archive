@@ -349,6 +349,64 @@ def status_report(cfg: Config, conn) -> str:
     return "\n".join(lines)
 
 
+def _cached_images(rdir: Path) -> int:
+    """Page images present in one `renders/<sha256>` folder (dot-files excluded)."""
+    try:
+        return sum(1 for f in rdir.iterdir()
+                   if f.is_file() and not f.name.startswith("."))
+    except OSError:
+        return 0
+
+
+def render_missing_documents(cfg: Config, conn) -> list[dict]:
+    """`done` documents whose render cache holds no page image at all.
+
+    The image twin of `ingest.library_missing_documents`: once a document is
+    finished, nothing re-derives `renders/<sha256>/`, so a cache that was pruned
+    to free disk — or never rebuilt after a hand-over shipped text only —
+    stays missing silently. `pha serve` then shows a page with its text and no
+    picture, and the only trace is `pha render --status`'s aggregate count,
+    which names nothing. `pha status` reports it per document so the loss
+    surfaces without opening the one page that would reveal it.
+
+    A document still `processing` is deliberately NOT reported: handed out
+    before its first scan, it has no images here by design (the 2026-12-14
+    hand-over batches). Cheap enough for `pha status`: one `listdir` per
+    finished document, each a single flat folder.
+    """
+    rows = conn.execute(
+        "SELECT id, filename, path, dir_path, sha256, page_count FROM documents "
+        "WHERE status = 'done' ORDER BY id"
+    ).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        pages = int(r["page_count"] or 0)
+        sha = str(r["sha256"] or "")
+        if pages <= 0 or not sha:
+            continue
+        if _cached_images(Path(cfg.renders) / sha):
+            continue
+        out.append({"id": int(r["id"]), "filename": r["filename"],
+                    "dir_path": r["dir_path"] or "", "pages": pages})
+    return out
+
+
+def missing_renders_report(cfg: Config, conn) -> str:
+    """The `pha render --status --missing` text: the documents, named."""
+    docs = render_missing_documents(cfg, conn)
+    if not docs:
+        return "no page images missing: every finished document has its render cache"
+    total = sum(d["pages"] for d in docs)
+    lines = [f"no page images: {len(docs)} document(s), {total:,} page(s) — "
+             "each rebuilds from its own source, no model call"]
+    for d in sorted(docs, key=lambda m: (-m["pages"], m["id"])):
+        where = (str(Path(d["dir_path"]) / d["filename"])
+                 if d["dir_path"] else d["filename"])
+        lines.append(f"  #{d['id']:<5d} {d['pages']:>5d} p  {where}")
+        lines.append(f"           rebuild: pha render --doc {d['id']}")
+    return "\n".join(lines)
+
+
 def space_hint(cfg: Config, conn=None) -> str | None:
     """The one-line warning printed when disk space is scarce, or None."""
     low_gb = int(getattr(cfg, "disk_low_gb", 0) or 0)
