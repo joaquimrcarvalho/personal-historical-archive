@@ -100,6 +100,122 @@ def _go_url(slug: str) -> str:
     return f"/doc/{slug}/go"
 
 
+def _home_url() -> str:
+    return "/"
+
+
+def _docs_url() -> str:
+    return "/docs"
+
+
+_SERVE_PATH_RE = re.compile(r"/doc/(?P<slug>[^/]+)(?:/p(?P<page>\d+))?/?$")
+
+
+def _doc_identity(d: dict) -> tuple[str, ...]:
+    """The strings a document can be named by, apart from its id."""
+    filename = str(d.get("filename") or "")
+    return (str(d.get("slug") or ""), filename, Path(filename).stem,
+            str(d.get("rel_path") or ""))
+
+
+def _exact_documents(index, ref: str) -> list[dict]:
+    """Documents `ref` names exactly: id, slug, filename, stem or rel path."""
+    r = re.sub(r"^(?:doc(?:ument)?\s*)?#\s*", "", ref.strip(), flags=re.I).strip()
+    if not r:
+        return []
+    docs = index.documents()
+    if r.isdigit():
+        hits = [d for d in docs if str(d.get("id")) == r]
+        if hits:
+            return hits
+    low = r.lower()
+    return [d for d in docs
+            if low in (str(x).lower() for x in _doc_identity(d))]
+
+
+def _find_documents(index, ref: str) -> list[dict]:
+    """Exact matches first, then a case-insensitive substring over slug,
+    filename, stem and rel path (what a pasted path fragment matches)."""
+    exact = _exact_documents(index, ref)
+    if exact:
+        return exact
+    r = re.sub(r"^(?:doc(?:ument)?\s*)?#\s*", "", ref.strip(), flags=re.I).strip()
+    if not r:
+        return []
+    low = r.lower()
+    hits = [d for d in index.documents()
+            if any(low in str(x).lower() for x in _doc_identity(d))]
+    if hits:
+        return hits
+    # A reference with spaces may be several words of the filename/path
+    # ("sommervogel bcj-04"): every word must occur somewhere in the identity.
+    tokens = [t.lower() for t in re.split(r"\s+", r) if t]
+    if len(tokens) > 1:
+        return [d for d in index.documents()
+                if all(any(t in str(x).lower() for x in _doc_identity(d))
+                       for t in tokens)]
+    return []
+
+
+def _goto_expression(raw: str) -> tuple[str, int | None]:
+    """Split one goto expression into (document reference, page or None).
+
+    Understands the forms an agent puts beside a citation — ``141 951``,
+    ``#141 p951``, ``doc 141, p. 951``, ``141:951``, ``bcj-04 p951`` — and a
+    pasted viewer URL or path (``/doc/<slug>/p951``). The reference is returned
+    unresolved; whether the WHOLE input already names a document exactly is
+    checked by the caller first, so a slug that ends in digits (``…-2008``) is
+    never split into a bogus page number.
+    """
+    s = raw.strip()
+    if s.startswith(("http://", "https://", "/doc/")):
+        path = (urlparse(s).path if "://" in s
+                else s.split("?", 1)[0].split("#", 1)[0])
+        m = _SERVE_PATH_RE.search(path)
+        if m:
+            page = m.group("page")
+            return m.group("slug"), int(page) if page else None
+    m = re.match(r"^\s*(?:doc(?:ument)?\s*)?#?\s*(?P<ref>.+?)\s*(?:[,;:]\s*)?"
+                 r"(?:pp?\.?|page)\s*(?P<page>\d+)\s*$", s, re.I)
+    if m:
+        return m.group("ref").strip(), int(m.group("page"))
+    m = re.match(r"^\s*(?:doc(?:ument)?\s*)?#?\s*(?P<ref>\d+)\s*[,;:/ ]"
+                 r"(?P<page>\d+)\s*$", s, re.I)
+    if m:
+        return m.group("ref"), int(m.group("page"))
+    m = re.match(r"^\s*(?:doc(?:ument)?\s*)?#?\s*(?P<ref>\S.*?)[\s,;:/]+"
+                 r"(?P<page>\d+)\s*$", s, re.I)
+    if m:
+        return m.group("ref").strip(), int(m.group("page"))
+    return re.sub(r"^(?:doc(?:ument)?\s*)?#\s*", "", s, flags=re.I).strip(), None
+
+
+def _candidates_html(matches: list[dict], page: int | None, raw: str) -> str:
+    """A fragment for a goto query that names several documents."""
+    rows = []
+    for d in matches[:40]:
+        slug = str(d.get("slug") or "")
+        total = int(d.get("page_count") or 0)
+        fits = page is not None and page >= 1 and (not total or page <= total)
+        href = _viewer_url(slug, page) if fits else _overview_url(slug)
+        note = ""
+        if page is not None:
+            note = (f" · p. {page}" if fits
+                    else f" · no p. {page} ({total or '?'} pages)")
+        rows.append(
+            f'<li><a href="{href}">#{d.get("id")} · '
+            f'{html.escape(str(d.get("filename") or slug))}</a> '
+            f'<span class="muted">· {total or "?"} pages{note} · '
+            f'{html.escape(str(d.get("rel_path") or ""))}</span></li>')
+    more = ""
+    if len(matches) > 40:
+        more = (f'<p class="muted">… and {len(matches) - 40} more — '
+                'add more of the filename or path.</p>')
+    return (f'<p class="notice"><strong>{len(matches)} documents match '
+            f'“{html.escape(raw)}”</strong></p>'
+            f'<ul class="matches">{"".join(rows)}</ul>{more}')
+
+
 def _range_links(slug: str, total: int, step: int = 50) -> str:
     """A compact page-range list — works for a 1,383-page volume, unlike a grid."""
     if total <= 0:
@@ -281,7 +397,9 @@ class _Index:
             d = dict(r)
             rel = addresses.document_rel_path(self.cfg, d)
             d["rel_path"] = rel
-            by_slug[addresses.doc_slug(rel)] = d
+            slug = addresses.doc_slug(rel)
+            d["slug"] = slug
+            by_slug[slug] = d
         self._by_slug = by_slug
         self._mtime = max(self._db_key())
         self._key = self._db_key()
@@ -292,6 +410,13 @@ class _Index:
             if self._key != self._db_key():
                 self.reload()
             return self._by_slug.get(slug)
+
+    def documents(self) -> list[dict]:
+        """Every current document (each carries its ``slug``), for the goto page."""
+        with self._lock:
+            if self._key != self._db_key():
+                self.reload()
+            return list(self._by_slug.values())
 
     def count(self) -> int:
         with self._lock:
@@ -430,7 +555,8 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             body = ('<main class="plain"><div class="wrap">'
                     f'<h1>{html.escape(message)}</h1>'
                     '<p class="muted">No such page on this server.</p>'
-                    '<p><a class="btn" href="/health">/health</a></p>'
+                    '<p><a class="btn" href="/" title="go to a document and page">⌂ home</a> '
+                    '<a class="btn" href="/health">/health</a></p>'
                     '</div></main>')
             self._html(HTTPStatus.NOT_FOUND, _html_page("not found", body))
 
@@ -693,6 +819,12 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             if path in ("/records", "/records.json"):
                 self._records(None, query)
                 return
+            if path in ("/", "/index.html"):
+                self._home(query)
+                return
+            if path in ("/docs", "/docs/"):
+                self._docs()
+                return
             if not path.startswith("/doc/"):
                 self._error(HTTPStatus.NOT_FOUND, "not found")
                 return
@@ -928,7 +1060,9 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             of_total = f" of {total}" if total else ""
             max_attr = f' max="{total}"' if total else ''
             header = "".join((
-                f'<header><a class="btn" href="{_overview_url(slug)}" '
+                f'<header><a class="btn" href="{_home_url()}" '
+                'title="go to a document and page">⌂</a>',
+                f'<a class="btn" href="{_overview_url(slug)}" '
                 'title="document overview">▤</a>',
                 f'<strong>{html.escape(name)}</strong>',
                 f'<span class="muted">p. {page}{of_total}</span>',
@@ -978,7 +1112,9 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             variants = _document_variants(cfg, doc)
             max_attr = f' max="{total}"' if total else ''
             bits = [
-                f'<header><strong>{html.escape(name)}</strong>'
+                f'<header><a class="btn" href="{_home_url()}" '
+                'title="go to a document and page">⌂</a>'
+                f'<strong>{html.escape(name)}</strong>'
                 f'<span class="muted">{total or "?"} pages</span></header>',
                 '<main class="plain"><div class="wrap">',
                 f'<p><a class="btn" href="{_viewer_url(slug, 1)}">▶ Start reading at p. 1</a></p>',
@@ -1020,6 +1156,117 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
                 return
             self._redirect(_viewer_url(slug, page))
 
+        def _goto(self, raw: str) -> tuple[str | None, str]:
+            """Resolve one goto expression to a page URL, or to a result fragment.
+
+            Returns ``(url, html)``: exactly one is set. The redirect targets the
+            viewer when a page was given, the document overview when only the
+            document was. Ambiguity is answered with the candidates, never with
+            a guess.
+            """
+            s = raw.strip()
+            if not s:
+                return None, ""
+            # Whole-string exact naming first: "141", a slug, a filename or a
+            # path opens that document — even when the slug ends in digits
+            # ("…-2008"), which a page split would otherwise turn into page 2008.
+            exact = _exact_documents(index, s)
+            if exact:
+                matches, page = exact, None
+            else:
+                ref, page = _goto_expression(s)
+                matches = _find_documents(index, ref)
+            if not matches:
+                return None, (f'<p class="notice"><strong>No document matches '
+                              f'“{html.escape(s)}”.</strong> '
+                              'Give a document id, filename, slug or path '
+                              '— or <a href="/docs">browse all documents</a>.</p>')
+            if len(matches) > 1:
+                return None, _candidates_html(matches, page, s)
+            doc = matches[0]
+            slug = str(doc.get("slug") or "")
+            total = int(doc.get("page_count") or 0)
+            if page is None:
+                return _overview_url(slug), ""
+            if page < 1 or (total and page > total):
+                return None, (f'<p class="notice"><strong>'
+                              f'{html.escape(_out_of_range(page, total))}</strong> '
+                              f'for #{doc.get("id")} '
+                              f'{html.escape(str(doc.get("filename") or slug))} — '
+                              f'<a href="{_overview_url(slug)}">open its overview</a>.</p>')
+            return _viewer_url(slug, page), ""
+
+        def _home(self, query: str) -> None:
+            """`/` — the goto page: one box for a document and a page.
+
+            Accepts what an agent writes beside a citation (see
+            `_goto_expression`) or a pasted page URL, and lands on the viewer
+            (or the document overview when no page was named).
+            """
+            values = parse_qs(query, keep_blank_values=True)
+            raw = (values.get("q") or [""])[0].strip()
+            result = ""
+            if raw:
+                target, result = self._goto(raw)
+                if target:
+                    self._redirect(target)
+                    return
+            docs = index.documents()
+            form = (
+                '<form class="goto-form" action="/" method="get">'
+                f'<input type="text" name="q" value="{html.escape(raw)}" '
+                'placeholder="141 951 · #141 p951 · bcj-04 p951 · or a page URL" '
+                'aria-label="document and page" autofocus>'
+                '<button>go</button></form>')
+            bits = [
+                f'<header><a class="btn" href="{_home_url()}" title="home">⌂</a>'
+                '<strong>pha serve</strong>'
+                '<span class="muted">go to a document and page</span></header>',
+                '<main class="plain"><div class="wrap">',
+                '<h1>Go to a document and page</h1>',
+                form,
+                '<p class="muted">Give a document id, slug, filename or path and a page '
+                '— <code>141 951</code>, <code>#141 p951</code>, '
+                '<code>doc 141 page 951</code>, <code>bcj-04 p951</code> — '
+                'or paste a page URL. A document alone opens its overview.</p>',
+                result,
+                f'<p class="muted"><a href="{_docs_url()}">Browse all {len(docs)} '
+                'documents</a> · <a href="/health">health</a> · '
+                '<a href="/records.json">records.json</a></p>',
+                '</div></main>',
+            ]
+            self._html(HTTPStatus.OK,
+                       _html_page("pha serve — go to a page", "".join(bits)))
+
+        def _docs(self) -> None:
+            """`/docs` — every document by collection, linking to its overview."""
+            docs = sorted(index.documents(),
+                          key=lambda d: (str(d.get("rel_path") or ""),
+                                         int(d.get("id") or 0)))
+            groups: dict[str, list[dict]] = {}
+            for d in docs:
+                groups.setdefault(str(d.get("dir_path") or ""), []).append(d)
+            bits = [
+                f'<header><a class="btn" href="{_home_url()}" title="home">⌂</a>'
+                '<strong>Documents</strong>'
+                f'<span class="muted">{len(docs)} document(s)</span></header>',
+                '<main class="plain"><div class="wrap">',
+            ]
+            for key in sorted(groups):
+                display = (key[len("collections/"):] if key.startswith("collections/")
+                           else key) or "(root)"
+                bits.append(f'<h2>{html.escape(display)}</h2><ul class="matches">')
+                for d in groups[key]:
+                    bits.append(
+                        f'<li><a href="{_overview_url(str(d.get("slug") or ""))}">'
+                        f'#{d.get("id")} · '
+                        f'{html.escape(str(d.get("filename") or ""))}</a> '
+                        f'<span class="muted">· {d.get("page_count") or "?"} pages'
+                        f'</span></li>')
+                bits.append('</ul>')
+            bits.append('</div></main>')
+            self._html(HTTPStatus.OK, _html_page("pha serve — documents", "".join(bits)))
+
     return Handler
 
 
@@ -1052,6 +1299,7 @@ def run_server(cfg: Config, host: str = "127.0.0.1", port: int = 8765,
     shown = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
     base = f"http://{shown}:{srv.server_address[1]}"
     print(f"pha serve: read-only page viewer on {base}")
+    print(f"  goto:    {base}/   (paste a document and page, or a page URL)")
     print(f"  health:  {base}/health")
     print(f"  example: {base}/doc/<slug>/p001   (image + transcription + edited reading)")
     print(f"  image:   {base}/doc/<slug>/p001.jpg")

@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -827,3 +828,116 @@ def test_splitter_script_runs_after_the_document_exists(cfg, add_document, write
     # And dragging must not select the surrounding text instead of resizing.
     assert "user-select:none" in head
 
+
+
+# ---- goto page (/) and documents index (/docs) -------------------------------
+
+def test_home_serves_the_goto_box(cfg, add_document, server):
+    add_document(pages=(1, 2, 3))
+    status, ctype, body = server.get("/")
+    text = body.decode()
+    assert status == 200 and ctype.startswith("text/html")
+    assert "Go to a document and page" in text
+    assert 'action="/"' in text and 'name="q"' in text
+    assert 'href="/docs"' in text
+
+
+def test_goto_redirects_id_and_page(cfg, add_document, server):
+    doc_id = add_document(pages=(1, 2, 3))
+    status, headers, _ = _get_nofollow(server, "/?q=" + quote(f"{doc_id} 2"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-d/p002"
+
+
+def test_goto_accepts_the_forms_an_agent_writes(cfg, add_document, server):
+    doc_id = add_document(pages=(1, 2, 3))
+    for expr in (f"#{doc_id} p2", f"doc {doc_id}, p. 2", f"{doc_id}:2",
+                 f"document {doc_id} 2", "colx-d p2", "colx-d 2", "d p. 2"):
+        status, headers, _ = _get_nofollow(server, "/?q=" + quote(expr))
+        assert status == 302, expr
+        assert headers.get("Location") == "/doc/colx-d/p002", expr
+
+
+def test_goto_accepts_a_pasted_page_url_or_path(cfg, add_document, server):
+    add_document(pages=(1, 2, 3))
+    for expr in ("http://127.0.0.1:8765/doc/colx-d/p3",
+                 "https://localhost:8765/doc/colx-d/p3?view=raw",
+                 "/doc/colx-d/p3"):
+        status, headers, _ = _get_nofollow(server, "/?q=" + quote(expr))
+        assert status == 302, expr
+        assert headers.get("Location") == "/doc/colx-d/p003", expr
+
+
+def test_goto_document_only_opens_its_overview(cfg, add_document, server):
+    doc_id = add_document()
+    status, headers, _ = _get_nofollow(server, f"/?q={doc_id}")
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-d/"
+    status, headers, _ = _get_nofollow(server, "/?q=colx-d")
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-d/"
+
+
+def test_goto_matches_a_filename_substring(cfg, add_document, server):
+    add_document(filename="backer-sommervogel-bcj-04.pdf", pages=(1, 2))
+    status, headers, _ = _get_nofollow(
+        server, "/?q=" + quote("sommervogel bcj-04 p2"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-backer-sommervogel-bcj-04/p002"
+
+
+def test_goto_never_splits_a_slug_that_ends_in_digits(cfg, add_document, server):
+    """`…-1968` is a document, not page 1968 of something called `…-`."""
+    add_document(filename="wicki-nobili-lettere-1968.pdf", pages=(1, 2))
+    status, headers, _ = _get_nofollow(
+        server, "/?q=colx-wicki-nobili-lettere-1968")
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-wicki-nobili-lettere-1968/"
+
+
+def test_goto_lists_candidates_instead_of_guessing(cfg, add_document, server):
+    add_document(filename="sommervogel-01.pdf", pages=(1, 2))
+    add_document(filename="sommervogel-02.pdf", pages=(1, 2))
+    status, _, body = server.get("/?q=sommervogel")
+    text = body.decode()
+    assert status == 200
+    assert "2 documents match" in text
+    assert 'href="/doc/colx-sommervogel-01/"' in text
+    assert 'href="/doc/colx-sommervogel-02/"' in text
+    # with a page, every candidate links at that page
+    text = server.get("/?q=" + quote("sommervogel p2"))[2].decode()
+    assert 'href="/doc/colx-sommervogel-01/p002"' in text
+    assert 'href="/doc/colx-sommervogel-02/p002"' in text
+
+
+def test_goto_reports_unknown_document_and_out_of_range_page(cfg, add_document, server):
+    doc_id = add_document(pages=(1, 2))
+    status, _, body = server.get("/?q=no-such-document-zzz")
+    assert status == 200
+    assert "No document matches" in body.decode()
+    status, _, body = server.get("/?q=" + quote(f"{doc_id} 99"))
+    assert status == 200
+    text = body.decode()
+    assert "out of range" in text
+    assert 'href="/doc/colx-d/"' in text      # a way out: the overview
+
+
+def test_viewer_and_overview_carry_the_home_icon(cfg, add_document, server):
+    add_document(pages=(1,))
+    home = 'href="/" title="go to a document and page"'
+    viewer = server.get("/doc/colx-d/p001")[2].decode()
+    assert home in viewer
+    assert viewer.index(home) < viewer.index('href="/doc/colx-d/"')
+    overview = server.get("/doc/colx-d/")[2].decode()
+    assert home in overview
+
+
+def test_docs_page_lists_every_document(cfg, add_document, server):
+    add_document()
+    add_document(filename="other.pdf")
+    status, _, body = server.get("/docs")
+    text = body.decode()
+    assert status == 200
+    assert "2 document(s)" in text
+    assert 'href="/doc/colx-d/"' in text
+    assert 'href="/doc/colx-other/"' in text

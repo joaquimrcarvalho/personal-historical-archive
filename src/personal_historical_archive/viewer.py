@@ -102,7 +102,11 @@ h1{font-size:1.15rem;margin:.2rem 0}
 h2{font-size:1rem;margin:1.4rem 0 .4rem}
 .inline-form{display:inline-flex;gap:.3rem;align-items:center}
 input[type=number]{width:5.5rem;padding:.2rem .35rem;font:inherit}
+input[type=text],input[type=search]{width:min(34rem,70vw);padding:.3rem .5rem;font:inherit}
+.goto-form{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;margin:.5rem 0 .8rem}
 button{font:inherit;padding:.22rem .55rem}
+ul.matches{list-style:none;padding:0;margin:.4rem 0 1rem}
+ul.matches li{padding:.3rem 0;border-bottom:1px solid #eee}
 .ranges{display:flex;flex-wrap:wrap;gap:.35rem}
 .wrap{max-width:64rem;width:100%;margin:0 auto}
 .notice{border:1px solid #e0d6c0;background:#fdf6e3;border-radius:8px;padding:1rem 1.2rem;max-width:32rem}
@@ -114,6 +118,7 @@ button{font:inherit;padding:.22rem .55rem}
   .muted{color:#9a9a9a}
   .reading{background:#1d1f22;border-color:#333}
   .tab{border-color:#444}
+  ul.matches li{border-color:#333}
   .record{background:#1d1f22;border-color:#333}
   .provenance{color:#9a9a9a}
   .badge{border-color:#444;color:#b8b1a4}
