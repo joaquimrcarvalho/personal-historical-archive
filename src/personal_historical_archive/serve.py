@@ -161,11 +161,13 @@ def _goto_expression(raw: str) -> tuple[str, int | None]:
     """Split one goto expression into (document reference, page or None).
 
     Understands the forms an agent puts beside a citation — ``141 951``,
-    ``#141 p951``, ``doc 141, p. 951``, ``141:951``, ``bcj-04 p951`` — and a
-    pasted viewer URL or path (``/doc/<slug>/p951``). The reference is returned
-    unresolved; whether the WHOLE input already names a document exactly is
-    checked by the caller first, so a slug that ends in digits (``…-2008``) is
-    never split into a bogus page number.
+    ``#141 p951``, ``doc 141, p. 951``, ``141:951``, ``141-951``,
+    ``bcj-04 p951``, ``bcj-04:951``, ``bcj-04-951`` — and a pasted viewer URL
+    or path (``/doc/<slug>/p951``). The hyphen and colon forms exist for phones,
+    where a space closes the keyboard. The reference is returned unresolved;
+    whether the WHOLE input already names a document is checked by the caller
+    first, so a slug that ends in digits (``…-2008``) is never split into a
+    bogus page number.
     """
     s = raw.strip()
     if s.startswith(("http://", "https://", "/doc/")):
@@ -187,7 +189,18 @@ def _goto_expression(raw: str) -> tuple[str, int | None]:
                  r"(?P<page>\d+)\s*$", s, re.I)
     if m:
         return m.group("ref").strip(), int(m.group("page"))
+    # doc-page: the separator a phone keyboard keeps; the reference may itself
+    # contain hyphens, so the page is the digits after the LAST hyphen.
+    m = re.match(r"^\s*(?:doc(?:ument)?\s*)?#?\s*(?P<ref>\S.*?)[-–]\s*"
+                 r"(?P<page>\d+)\s*$", s, re.I)
+    if m:
+        return m.group("ref").strip(), int(m.group("page"))
     return re.sub(r"^(?:doc(?:ument)?\s*)?#\s*", "", s, flags=re.I).strip(), None
+
+
+def _page_fits(doc: dict, page: int) -> bool:
+    total = int(doc.get("page_count") or 0)
+    return page >= 1 and (not total or page <= total)
 
 
 def _candidates_html(matches: list[dict], page: int | None, raw: str) -> str:
@@ -196,7 +209,7 @@ def _candidates_html(matches: list[dict], page: int | None, raw: str) -> str:
     for d in matches[:40]:
         slug = str(d.get("slug") or "")
         total = int(d.get("page_count") or 0)
-        fits = page is not None and page >= 1 and (not total or page <= total)
+        fits = page is not None and _page_fits(d, page)
         href = _viewer_url(slug, page) if fits else _overview_url(slug)
         note = ""
         if page is not None:
@@ -1176,6 +1189,18 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             else:
                 ref, page = _goto_expression(s)
                 matches = _find_documents(index, ref)
+                if page is not None:
+                    # A hyphen/colon document name can itself end in digits:
+                    # "lettere-1968" / "bcj-04" parse as a page split, but the
+                    # WHOLE string may name exactly one document. Prefer that
+                    # unless the split really lands on a unique document's page.
+                    split_ok = (len(matches) == 1
+                                and _page_fits(matches[0], page))
+                    whole = _find_documents(index, s)
+                    if whole and not split_ok and len(whole) == 1:
+                        matches, page = whole, None
+                    elif not matches and whole:
+                        matches, page = whole, None
             if not matches:
                 return None, (f'<p class="notice"><strong>No document matches '
                               f'“{html.escape(s)}”.</strong> '
@@ -1215,7 +1240,7 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
             form = (
                 '<form class="goto-form" action="/" method="get">'
                 f'<input type="text" name="q" value="{html.escape(raw)}" '
-                'placeholder="141 951 · #141 p951 · bcj-04 p951 · or a page URL" '
+                'placeholder="141-951 · 141:951 · #141 p951 · bcj-04 p951 · or a page URL" '
                 'aria-label="document and page" autofocus>'
                 '<button>go</button></form>')
             bits = [
@@ -1226,9 +1251,10 @@ def make_handler(cfg: Config, index: _Index, quiet: bool = False):
                 '<h1>Go to a document and page</h1>',
                 form,
                 '<p class="muted">Give a document id, slug, filename or path and a page '
-                '— <code>141 951</code>, <code>#141 p951</code>, '
-                '<code>doc 141 page 951</code>, <code>bcj-04 p951</code> — '
-                'or paste a page URL. A document alone opens its overview.</p>',
+                '— <code>141-951</code> or <code>141:951</code> (no space needed on a '
+                'phone), <code>#141 p951</code>, <code>doc 141 page 951</code>, '
+                '<code>bcj-04 p951</code> — or paste a page URL. A document alone opens '
+                'its overview.</p>',
                 result,
                 f'<p class="muted"><a href="{_docs_url()}">Browse all {len(docs)} '
                 'documents</a> · <a href="/health">health</a> · '

@@ -941,3 +941,37 @@ def test_docs_page_lists_every_document(cfg, add_document, server):
     assert "2 document(s)" in text
     assert 'href="/doc/colx-d/"' in text
     assert 'href="/doc/colx-other/"' in text
+
+
+def test_goto_accepts_hyphen_and_colon_between_doc_and_page(cfg, add_document, server):
+    """Phone-friendly separators: no space, so the keyboard stays in symbol mode."""
+    doc_id = add_document(pages=(1, 2, 3))
+    for expr in (f"{doc_id}-2", f"#{doc_id}-2", f"{doc_id}:2", "colx-d-2", "colx-d:2"):
+        status, headers, _ = _get_nofollow(server, "/?q=" + quote(expr))
+        assert status == 302, expr
+        assert headers.get("Location") == "/doc/colx-d/p002", expr
+
+
+def test_goto_prefers_a_document_whose_name_ends_in_digits(cfg, add_document, server):
+    """`lettere-1968` names the document, not page 1968 of "lettere"."""
+    add_document(filename="wicki-nobili-lettere-1968.pdf", pages=(1, 2))
+    status, headers, _ = _get_nofollow(server, "/?q=" + quote("lettere-1968"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-wicki-nobili-lettere-1968/"
+    # a page appended to the same name still resolves
+    status, headers, _ = _get_nofollow(server, "/?q=" + quote("lettere-1968-2"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-wicki-nobili-lettere-1968/p002"
+
+
+def test_goto_hyphen_page_after_a_hyphenated_slug(cfg, add_document, server):
+    add_document(filename="backer-sommervogel-bcj-04.pdf", pages=(1, 2, 3))
+    status, headers, _ = _get_nofollow(
+        server, "/?q=" + quote("sommervogel-bcj-04-2"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-backer-sommervogel-bcj-04/p002"
+    # the plain document name stays the document
+    status, headers, _ = _get_nofollow(
+        server, "/?q=" + quote("sommervogel-bcj-04"))
+    assert status == 302
+    assert headers.get("Location") == "/doc/colx-backer-sommervogel-bcj-04/"
