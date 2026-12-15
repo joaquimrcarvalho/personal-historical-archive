@@ -720,6 +720,18 @@
           "commit": "0949c8ea68df"
         }
       ]
+    },
+    "0.56.1": {
+      "date": "2026-12-15",
+      "summary": "The pha serve page viewer can now jump to any document and page: the base address / is a goto box that takes an id, slug or filename plus a page (or a pasted page URL), and every page has a home link back to it.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "serve",
+          "text": "a goto page at the base address and a home link on every page",
+          "commit": "add517734e77"
+        }
+      ]
     }
   }
 }
