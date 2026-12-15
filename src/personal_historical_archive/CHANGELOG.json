@@ -732,6 +732,18 @@
           "commit": "add517734e77"
         }
       ]
+    },
+    "0.56.2": {
+      "date": "2026-12-15",
+      "summary": "The pha serve goto box accepts the page without a space — 141-951 or 141:951 — so it is usable from a phone keyboard, while a hyphenated document name that ends in digits still opens the document.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "serve",
+          "text": "accept doc-page and doc:page in the goto box",
+          "commit": "856f6f9318bb"
+        }
+      ]
     }
   }
 }
