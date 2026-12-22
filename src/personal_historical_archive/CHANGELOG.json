@@ -744,6 +744,18 @@
           "commit": "856f6f9318bb"
         }
       ]
+    },
+    "0.56.3": {
+      "date": "2026-12-22",
+      "summary": "The search skill now says how to fan a collection sweep out across agents: one agent per collection (or per name variant), a warmed vector cache first, a fixed return table with verdicts and ties, and a lead who deduplicates and reports coverage — read-only, and not for a pointed lookup.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "skills",
+          "text": "fan a collection sweep out across agents",
+          "commit": "419ca2360f8d"
+        }
+      ]
     }
   }
 }
