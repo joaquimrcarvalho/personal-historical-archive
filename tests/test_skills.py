@@ -24,7 +24,10 @@ EXPECTED = {
                            "catalogue question", "pha documents",
                            # why questions: synthesis works and source vocabulary
                            "synthesis works", "collections/reference-works",
-                           "países do Norte", "treat equal scores as a tie"],
+                           "países do Norte", "treat equal scores as a tie",
+                           # fan-out: one agent per collection
+                           "Fanning out", "one agent per collection",
+                           "verdict (direct / context / noise)"],
     "lmstudio-model-locality": [
         "LM Link",
         "pha scan",

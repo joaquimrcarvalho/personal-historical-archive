@@ -377,7 +377,7 @@ known page, work the loop:
    `--mode hybrid` adds semantic matches and finds a topic the archive
    discusses in other words. Run the name query in keyword *and* the topic
    query in hybrid; they answer different questions.
-3. **More than five hits.** The default limit is a page of results, not the
+3. **Widen the limit.** The default ten hits is a page of results, not the
    corpus. Ask for 15–25 (`--limit 25`) before concluding that a collection
    has nothing.
 4. **Sweep the collections.** A person or a place is usually spread across
@@ -396,6 +396,34 @@ Run the search from the shell when the archive is on this machine:
 `pha search "…" --mode … --source … --limit … --collection …`. In some agent
 runtimes the `pha_search` tool is keyword-only and capped at 5–20 hits with no
 way to widen it; if that is what you have, say so and use the CLI instead.
+
+### Fanning out: one agent per collection
+
+A sweep across the archive's ~35 collections is parallel work if the runtime can
+spawn agents. Split **by collection** (one agent per collection, or one per
+group of small ones), or **by name variant** when a single spelling needs to go
+everywhere; do not give two agents the same collection.
+
+- The **lead** fixes the variant list (modern name, surname alone, inverted
+  order, Latin form, old spelling, role + place), warms the vector cache with
+  one search before the fan-out, then merges and deduplicates the answers by
+  `(document_id, page_no)` and writes the coverage report. It keeps the note
+  search for itself: `--collection` excludes notes.
+- **Each agent** runs the variants in keyword mode and one hybrid pass inside
+  its collection (`--limit 25`), reads the top hits **fully** (`pha page DOC P`),
+  and returns a compact table, not prose: `collection | query | doc | page |
+  quote (≤2 lines) | verdict (direct / context / noise)`, plus how many hits the
+  query reported and whether any score was tied. Equal scores are a tie — read
+  the whole group.
+- **Read-only**: a fan-out only searches and reads. No agent writes, reindexes
+  or rescans.
+- If a hybrid result's `note` says the semantic arm was skipped (a model job
+  holds the embed server), pass it on to the lead — that agent searched with
+  keyword only.
+
+Do not fan out for a pointed lookup: one query in one collection is faster than
+spawning agents for it. Fan out when a sweep over several collections would
+otherwise bury one context in hits.
 
 ### "Why" questions: the synthesis works, and the sources' vocabulary
 
@@ -677,6 +705,10 @@ Every substantive claim should cite the source it came from:
 - [ ] Mid-document hits: preceding pages read back to the document/item start
       and the context pull reported.
 - [ ] Every claim cites document id, page, and variant (raw vs edited).
+- [ ] A sweep that spans several collections was fanned out one agent per
+      collection (or per name variant), warmed the cache first, and returned
+      the fixed table; the lead deduplicated by (document_id, page_no) and
+      reported the coverage.
 """
 
 SKILLS_README_MD = r'''# Skills
