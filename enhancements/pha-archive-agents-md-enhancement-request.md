@@ -1,6 +1,7 @@
 # Enhancement request — a shorter archive `AGENTS.md`, with the owner's rules in their own file
 
-**Status:** **DRAFT (2026-12-25)** — proposal only; nothing is implemented.
+**Status:** **DRAFT (2026-12-25)** — design questions settled (§8); nothing is
+implemented.
 **Date:** 2026-12-25. **Written against:** pha 0.56.4 (`abffab0`).
 **Found on:** jesuit-archive, while reviewing why answers about the archive did
 not carry viewer links.
@@ -194,7 +195,7 @@ New tests:
 
 - The viewer link is in the first section of `ARCHIVE_AGENTS_MD`.
 - `ARCHIVE-RULES.md` is named there, and a refresh leaves an existing one
-  byte-identical.
+  byte-identical. `pha init-archive` does not create one.
 - Every `pha <command>` in the archive docs and bundled skills is a real
   subcommand. This would have caught `pha documents`.
 - Every bundled skill has a row in the table.
@@ -218,11 +219,13 @@ proposes a conditional archivist rule in the same template (its R4). With this
 change, that rule could live in the `ARCHIVE-RULES.md` of archives that adopt the
 role, and the standard file would need no condition.
 
-## 8. For the owner to decide
+## 8. Decisions
 
-1. The name `ARCHIVE-RULES.md`.
-2. Whether `pha init-archive` should create an empty one. Recommended: no. The
-   standard file already explains it, and an empty file is one more to read.
+Settled by the owner on 2026-12-25:
+
+1. The file is called `ARCHIVE-RULES.md`.
+2. `pha init-archive` does not create it. The standard file explains it, and the
+   owner or an agent adds it when there is a first rule to record.
 
 ## Appendix A — proposed standard `AGENTS.md`
 
