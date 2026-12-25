@@ -1,7 +1,7 @@
 # Bug report — a default search returns no notes once pages and records fill the limit
 
-**Status:** OPEN. **Found:** 2026-12-25, by reading `search.py` and reproducing
-it on small synthetic archives.
+**Status:** **FIXED (0.56.4)** — see §9. **Found:** 2026-12-25, by reading
+`search.py` and reproducing it on small synthetic archives.
 **Severity:** high — silent. In the default mode (`hybrid`, `--source all`) an
 archive with at least `limit` embedded page chunks returns no note hits, even
 when a note is the only thing that matches the query's words.
@@ -98,3 +98,36 @@ notes` or `pha_search(source="notes")`.
 In the `source="all"` path `record_note` is assigned but never added to the
 returned `note`, so messages from the record arm are lost. Found by reading; not
 reproduced.
+
+## 9. Fixed (0.56.4)
+
+`search()` now has three steps, in this order:
+
+1. The note hits are worked out first, capped at `limit // 4` as before.
+2. **Seats are reserved**: in `keyword` and `hybrid` mode only a note the
+   query's own words match (the keyword arm) takes one. A note that merely
+   lands near the query vector is a hint: it may fill a seat the evidence
+   leaves, never take one. In `--mode semantic` the semantic note arm is the
+   only note signal there is, so it does keep its seat.
+3. The page/record list is cut to `limit - len(reserved)`, then the reserved
+   notes are appended (evidence first). Any room left over goes to the other
+   note hits, in fused order, still within the notes' cap.
+
+`limit < 4` is unchanged: no note room, pages only. A collection scope is
+unchanged too: no notes.
+
+**Omitted note hits are no longer silent.** When the note arms matched more
+notes than were shown, the result's `note` field says how many and why, and
+names `pha search --source notes` as the way to see them.
+
+**§8 fixed too**: `record_note` is now part of the composed `note` in the
+`source="all"` path.
+
+Tests: `tests/test_search_scope.py` gained the report's table as
+`test_a_full_page_limit_does_not_hide_a_keyword_matched_note` (keyword),
+`test_a_full_limit_does_not_hide_a_keyword_matched_note_in_hybrid`,
+`test_omitted_note_hits_are_reported_not_silent`,
+`test_a_meaning_only_note_does_not_displace_a_page_in_hybrid`,
+`test_semantic_mode_reserves_a_seat_for_a_meaning_matched_note`,
+`test_without_note_hits_the_pages_fill_the_limit_and_the_note_is_silent`,
+and `test_the_record_arms_degradation_note_is_not_lost_in_a_default_search`.

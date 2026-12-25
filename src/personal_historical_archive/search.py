@@ -743,7 +743,10 @@ def search(
             conn, client, cfg, query, mode, limit, allow_embed, collection)
 
     page_results = page_res.get("results") or []
-    note_parts = [n for n in (page_res.get("note"), _note_note) if n]
+    # `record_note` used to be assigned in this path and then dropped: a
+    # degraded record arm (index missing, model unreachable) was reported only
+    # when `--source records` was asked for, never in the default search.
+    note_parts = [n for n in (page_res.get("note"), record_note, _note_note) if n]
     result_note = " | ".join(note_parts) if note_parts else None
 
     # Evidence first, memory after. The notes used to enter the same fusion as
@@ -758,17 +761,64 @@ def search(
         return {"mode": mode, "query": query, "results": [], "note": result_note}
 
     notes_cap = max(1, limit // 4) if limit >= 4 else 0
-    merged: list[dict] = []
-    if primary:
-        merged = (_rrf_merge_many(primary, limit) if len(primary) > 1
-                  else list(primary[0][:limit]))
+    note_hits: list[dict] = []
+    reserved: list[dict] = []
     if note_arms and notes_cap:
         if len(note_arms) > 1:
             note_hits = _rrf_merge_many([l for l, _ in note_arms], notes_cap,
                                         weights=[w for _, w in note_arms])
         else:
             note_hits = list(note_arms[0][0][:notes_cap])
-        room = max(0, limit - len(merged))
-        merged = merged + note_hits[:room]
+
+        # A seat for the notes is worked out BEFORE the evidence is cut, and
+        # taken out of the page/record budget — not left over after it. The
+        # old order merged pages up to the full `limit` and then looked for
+        # `room`, which was zero: in hybrid mode the semantic page arm returns
+        # `limit` chunks for any query (no score floor), so a default search
+        # never returned a note at all.
+        #
+        # Whose seat is it? Only a note the query's own words match. A note
+        # that merely lands near the query vector is a hint: it may fill a
+        # seat the evidence leaves, never take one from a page. `--mode
+        # semantic` is the exception — meaning is what was asked for there.
+        if mode == "semantic":
+            reserved = list(note_hits[:notes_cap])
+        else:
+            kw_ids = {h.get("note_id") for h in note_kw}
+            reserved = [h for h in note_hits if h.get("note_id") in kw_ids][:notes_cap]
+
+    merged: list[dict] = []
+    primary_limit = max(0, limit - len(reserved))
+    if primary and primary_limit:
+        merged = (_rrf_merge_many(primary, primary_limit) if len(primary) > 1
+                  else list(primary[0][:primary_limit]))
+    merged = merged + reserved
+
+    # A short evidence list leaves room: the other note hits (in fused order)
+    # fill it, up to the notes' cap.
+    room = limit - len(merged)
+    if room > 0 and note_hits:
+        shown = {h.get("note_id") for h in merged if h.get("kind") == "note"}
+        rest = [h for h in note_hits if h.get("note_id") not in shown]
+        merged = merged + rest[:room]
+
+    # Never drop a note hit in silence: "no notes" and "notes were cut" must
+    # look different to the caller, because the skill tells an agent that a
+    # default search includes the notes.
+    candidate_ids = ({h.get("note_id") for h in note_kw}
+                     | {h.get("note_id") for h in note_sem})
+    shown_ids = {h.get("note_id") for h in merged if h.get("kind") == "note"}
+    omitted = len(candidate_ids - shown_ids)
+    if omitted:
+        if notes_cap:
+            more = (f"{omitted} more note hit(s) not shown: notes take at most "
+                    f"{notes_cap} of the {limit} places and the evidence comes "
+                    f"first; use `pha search --source notes` to see them")
+        else:
+            more = (f"{omitted} note hit(s) not shown: a limit below 4 leaves "
+                    f"no room for notes; use `pha search --source notes` or a "
+                    f"higher --limit")
+        result_note = f"{result_note} | {more}" if result_note else more
+
     return {"mode": mode, "query": query, "results": merged[:limit],
             "note": result_note}
