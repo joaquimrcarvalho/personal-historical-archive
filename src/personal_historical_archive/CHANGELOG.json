@@ -756,6 +756,24 @@
           "commit": "419ca2360f8d"
         }
       ]
+    },
+    "0.56.4": {
+      "date": "2026-12-25",
+      "summary": "A default search no longer hides the notes: the notes' places are reserved before the page list is cut, only notes matched by the query's words take them, and any note hit left out is reported in the result's note field.",
+      "changes": [
+        {
+          "type": "fix",
+          "scope": "search",
+          "text": "reserve the notes' places instead of looking for room after the pages",
+          "commit": "7c02c92bf780"
+        },
+        {
+          "type": "docs",
+          "scope": "enhancements",
+          "text": "report that a default search hides the notes",
+          "commit": "fb9b275be860"
+        }
+      ]
     }
   }
 }
