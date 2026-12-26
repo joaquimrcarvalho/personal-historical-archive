@@ -774,6 +774,36 @@
           "commit": "fb9b275be860"
         }
       ]
+    },
+    "0.57.0": {
+      "date": "2026-12-26",
+      "summary": "The archive AGENTS.md is now a short, answer-first contract, with the owner's own rules in ARCHIVE-RULES.md, viewer links for every cited page, and the bundled skills carrying the detail.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "agents",
+          "text": "shorten the archive AGENTS.md and add ARCHIVE-RULES.md",
+          "commit": "462457f843ca"
+        },
+        {
+          "type": "docs",
+          "scope": "enhancements",
+          "text": "settle the open questions on ARCHIVE-RULES.md",
+          "commit": "94766b6946e4"
+        },
+        {
+          "type": "docs",
+          "scope": "enhancements",
+          "text": "request a shorter archive AGENTS.md and ARCHIVE-RULES.md",
+          "commit": "860c5f335edd"
+        },
+        {
+          "type": "docs",
+          "scope": "enhancements",
+          "text": "file the historical-OCR metrics request for pha bench",
+          "commit": "abffab040665"
+        }
+      ]
     }
   }
 }
