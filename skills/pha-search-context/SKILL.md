@@ -1,6 +1,6 @@
 ---
 name: pha-search-context
-description: Answer from personal-historical-archive (pha) search results — the archive's memory. Use whenever a question concerns the archive's subject matter ("what do we know about X", "why is it so", "do we have X"), and always before searching the internet — the archive is searched first and the web is only a supplement. Use also when an agent has run `pha search` or the `pha_search` tool and must answer from the hits, or when the user asks for the full transcription / edited version behind a snippet. Search more than once (the same name is spelled differently in each collection) and report coverage, not just hits; check the notes first (note hits, `kind` `"note"` — earlier conclusions, not evidence) and offer to read them; answer "do we have X" from the catalogue (`pha documents`), never from a full-text hit. Then number the results; before quoting or answering from a page hit, retrieve the complete text of that page (raw transcription and the edited variant when one exists); and when a hit is a page of a multi-page document that appears to have started on an earlier page, pull the earlier pages (back to the document/record start) so the answer has real context, never a bare snippet.
+description: Answer from personal-historical-archive (pha) search results — the archive's memory. Use whenever a question concerns the archive's subject matter ("what do we know about X", "why is it so", "do we have X"), and always before searching the internet — the archive is searched first and the web is only a supplement. Use also when an agent has run `pha search` or the `pha_search` tool and must answer from the hits, or when the user asks for the full transcription / edited version behind a snippet. Search more than once (the same name is spelled differently in each collection) and report coverage, not just hits; check the notes first (note hits, `kind` `"note"` — earlier conclusions, not evidence) and offer to read them; answer "do we have X" from the catalogue (`pha status`), never from a full-text hit. Then number the results; before quoting or answering from a page hit, retrieve the complete text of that page (raw transcription and the edited variant when one exists); and when a hit is a page of a multi-page document that appears to have started on an earlier page, pull the earlier pages (back to the document/record start) so the answer has real context, never a bare snippet.
 ---
 
 # pha Search Context
@@ -60,7 +60,7 @@ Searching the web first is how an agent ends up citing an online edition of a
 book that is sitting in `dropbox/collections/`, and then tells a historian
 about their own archive. Published reference works, source editions and
 multi-volume corpora are often already here. **Check the holdings before
-reaching outside:** `pha documents` lists every document with its collection,
+reaching outside:** `pha status` lists every document with its collection,
 `pha bib` reports reference coverage, and `dropbox/collections/` is the shelf
 list.
 
@@ -109,11 +109,13 @@ from the reading side.
 Before answering a question **about** the archive, rather than looking up one
 known page, work the loop:
 
-1. **Two or three formulations, not one.** The modern name; the form the
-   sources actually use (Latin, old spelling, the abbreviation); and — the
-   strongest — a phrase you would expect to find **on the page**, not in a
-   modern summary. A distinctive phrase from the expected passage finds it
-   where a single modern keyword buries it.
+1. **Short names first — in each language the sources use — then longer
+   phrases.** Start with the modern name, surname alone, the form the sources
+   actually use (Latin, old spelling, the abbreviation) and the vernacular
+   form; these short queries have found more than long Latin phrases. Then add
+   a phrase you would expect to find **on the page**, not in a modern summary.
+   A distinctive phrase from the expected passage finds it where a single
+   modern keyword buries it.
 2. **Both modes.** `pha search "…" --mode keyword` returns only pages that
    contain the words — the right tool for a name, a date, a short quotation.
    `--mode hybrid` adds semantic matches and finds a topic the archive
@@ -192,7 +194,7 @@ A full-text search answers *"where is X mentioned?"*, never *"do we own X?"*.
 An archive can cite a work a hundred times and not hold it. To answer
 ownership:
 
-- check the catalogue, not the text: `pha documents` (every document with its
+- check the catalogue, not the text: `pha status` (every document with its
   collection), `pha bib` (reference coverage), or the `dropbox/collections/`
   folder list;
 - a search hit that *names* the work is a **citation**, not a holding — say
@@ -378,12 +380,20 @@ answering, decide whether the hit sits mid-document and pull context:
 
 ### 4. Answer with grounded citations
 
-Every substantive claim should cite the source it came from:
+Every substantive claim should cite the source it came from, and **every
+reference to a document or page carries its viewer link** — in a chat answer as
+well as in a note. `pha cite <doc> <page> [--edited]` prints the exact URL and
+the variant to name:
 
 ```
-(document #<id>, p.<page_no>, raw transcription | edited [<editor>])
+[doc 63, p. 66](http://127.0.0.1:8765/doc/<slug>/p066)
 ```
 
+- Name the document, page and variant too: `(document #<id>, p.<page_no>, raw
+  transcription | edited [<editor>])`. Never build the slug by hand, and never
+  link a `library/` path or a numeric id.
+- The link opens only on the archive's machine while `pha serve` is running:
+  check that it is, and say so in the answer.
 - Quote the *edited* variant only as the modernised reading; quote the *raw*
   transcription when the user wants the original wording.
 - If you used a snippet alone (short factual hit), say so; if you used context
@@ -398,7 +408,7 @@ Every substantive claim should cite the source it came from:
 | Topic, archive may use other words | — (use the CLI if the tool has no `mode`) | `pha search "…" --mode hybrid` |
 | Wider result set | `limit` up to the tool's cap | `--limit 25` |
 | One collection only | — | `pha search "…" --collection collections/COLX` |
-| Does the archive hold a work? | `pha_list_documents` | `pha documents`, `pha bib`, `ls dropbox/collections/` |
+| Does the archive hold a work? | `pha_list_documents` | `pha status`, `pha bib`, `ls dropbox/collections/` |
 | Full page raw | `pha_get_page(id, p)` → `transcribed` | `pha page DOC p` |
 | Full page edited | `pha_get_page(id, p)` → `edited` dict | `pha page DOC p --edited` |
 | Structured records of page | `pha_get_page` → `encoded` | `pha page … --json` / library files |
@@ -427,7 +437,7 @@ Every substantive claim should cite the source it came from:
       first five hits.
 - [ ] The collections that could hold the answer were swept, and the coverage
       was reported ("searched A, B; nothing in C") rather than implied.
-- [ ] "Do we have X?" was answered from the catalogue (`pha documents` /
+- [ ] "Do we have X?" was answered from the catalogue (`pha status` /
       `pha bib`), distinguishing a holding from a citation.
 - [ ] A "why" question was swept in the reference works and in the sources'
       own vocabulary before saying the archive has nothing, and equal scores
@@ -438,6 +448,8 @@ Every substantive claim should cite the source it came from:
       (`pha notes index <name>`) before it was cited or the turn ended.
 - [ ] A note that was used is reported as an earlier conclusion, kept separate
       from the source evidence, and verified against the page where it matters.
+- [ ] Every document/page citation carries its viewer link from `pha cite`;
+      the link opens only while `pha serve` is running.
 - [ ] Search results presented **numbered**, with document, page, variant.
 - [ ] Twin hits (raw + edited of the same page) deduped / explained.
 - [ ] No answer given from a bare snippet without offering the full page.

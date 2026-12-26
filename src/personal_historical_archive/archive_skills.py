@@ -181,6 +181,20 @@ start one while another is using the same server — check `pha status` /
 `pha_extraction_status` first, and if a pass is running, wait (or, in Profile
 D, poll `pha_job_status`). `pha doctor` lists the servers and their capacity.
 
+A job can be skipped **and still exit 0**: `pha test` and `pha edit` take the
+same lock as a running `pha scan`, and a blocked test prints "another job is
+using a model" and exits without doing anything. Check for a running pass
+yourself (`pgrep -fl pha`) rather than trusting the exit code, and never edit a
+collection's `pha.yaml` while a scan of that collection is in flight — a
+changed editor name writes a second `edited-…` variant and splits the volume.
+
+`pha status`'s "no progress for Nh — stalled?" flag is **unreliable**: it has
+been both a false positive (page files were being written the whole time) and
+a true one (nothing written for hours). Verify by counting the page files
+under `library/…/edited-*/` and looking at their modification times. Note
+that `ps` is blocked in the agent sandbox — an empty `ps` result is a denied
+command, not proof that a process exited; use `pgrep -fl pha`.
+
 ### 4. Verify the result
 
 - `pha status` (D: `pha_status`, M: `pha_extraction_status`) confirms the
@@ -256,9 +270,9 @@ writes the return payload.
       encoder), config inspected first, *then* the matching pass re-run.
 '''
 
-_SKILL_SEARCH_CONTEXT = """---
+_SKILL_SEARCH_CONTEXT = '''---
 name: pha-search-context
-description: Answer from personal-historical-archive (pha) search results — the archive's memory. Use whenever a question concerns the archive's subject matter ("what do we know about X", "why is it so", "do we have X"), and always before searching the internet — the archive is searched first and the web is only a supplement. Use also when an agent has run `pha search` or the `pha_search` tool and must answer from the hits, or when the user asks for the full transcription / edited version behind a snippet. Search more than once (the same name is spelled differently in each collection) and report coverage, not just hits; check the notes first (note hits, `kind` `"note"` — earlier conclusions, not evidence) and offer to read them; answer "do we have X" from the catalogue (`pha documents`), never from a full-text hit. Then number the results; before quoting or answering from a page hit, retrieve the complete text of that page (raw transcription and the edited variant when one exists); and when a hit is a page of a multi-page document that appears to have started on an earlier page, pull the earlier pages (back to the document/record start) so the answer has real context, never a bare snippet.
+description: Answer from personal-historical-archive (pha) search results — the archive's memory. Use whenever a question concerns the archive's subject matter ("what do we know about X", "why is it so", "do we have X"), and always before searching the internet — the archive is searched first and the web is only a supplement. Use also when an agent has run `pha search` or the `pha_search` tool and must answer from the hits, or when the user asks for the full transcription / edited version behind a snippet. Search more than once (the same name is spelled differently in each collection) and report coverage, not just hits; check the notes first (note hits, `kind` `"note"` — earlier conclusions, not evidence) and offer to read them; answer "do we have X" from the catalogue (`pha status`), never from a full-text hit. Then number the results; before quoting or answering from a page hit, retrieve the complete text of that page (raw transcription and the edited variant when one exists); and when a hit is a page of a multi-page document that appears to have started on an earlier page, pull the earlier pages (back to the document/record start) so the answer has real context, never a bare snippet.
 ---
 
 # pha Search Context
@@ -318,7 +332,7 @@ Searching the web first is how an agent ends up citing an online edition of a
 book that is sitting in `dropbox/collections/`, and then tells a historian
 about their own archive. Published reference works, source editions and
 multi-volume corpora are often already here. **Check the holdings before
-reaching outside:** `pha documents` lists every document with its collection,
+reaching outside:** `pha status` lists every document with its collection,
 `pha bib` reports reference coverage, and `dropbox/collections/` is the shelf
 list.
 
@@ -367,11 +381,13 @@ from the reading side.
 Before answering a question **about** the archive, rather than looking up one
 known page, work the loop:
 
-1. **Two or three formulations, not one.** The modern name; the form the
-   sources actually use (Latin, old spelling, the abbreviation); and — the
-   strongest — a phrase you would expect to find **on the page**, not in a
-   modern summary. A distinctive phrase from the expected passage finds it
-   where a single modern keyword buries it.
+1. **Short names first — in each language the sources use — then longer
+   phrases.** Start with the modern name, surname alone, the form the sources
+   actually use (Latin, old spelling, the abbreviation) and the vernacular
+   form; these short queries have found more than long Latin phrases. Then add
+   a phrase you would expect to find **on the page**, not in a modern summary.
+   A distinctive phrase from the expected passage finds it where a single
+   modern keyword buries it.
 2. **Both modes.** `pha search "…" --mode keyword` returns only pages that
    contain the words — the right tool for a name, a date, a short quotation.
    `--mode hybrid` adds semantic matches and finds a topic the archive
@@ -450,7 +466,7 @@ A full-text search answers *"where is X mentioned?"*, never *"do we own X?"*.
 An archive can cite a work a hundred times and not hold it. To answer
 ownership:
 
-- check the catalogue, not the text: `pha documents` (every document with its
+- check the catalogue, not the text: `pha status` (every document with its
   collection), `pha bib` (reference coverage), or the `dropbox/collections/`
   folder list;
 - a search hit that *names* the work is a **citation**, not a holding — say
@@ -636,12 +652,20 @@ answering, decide whether the hit sits mid-document and pull context:
 
 ### 4. Answer with grounded citations
 
-Every substantive claim should cite the source it came from:
+Every substantive claim should cite the source it came from, and **every
+reference to a document or page carries its viewer link** — in a chat answer as
+well as in a note. `pha cite <doc> <page> [--edited]` prints the exact URL and
+the variant to name:
 
 ```
-(document #<id>, p.<page_no>, raw transcription | edited [<editor>])
+[doc 63, p. 66](http://127.0.0.1:8765/doc/<slug>/p066)
 ```
 
+- Name the document, page and variant too: `(document #<id>, p.<page_no>, raw
+  transcription | edited [<editor>])`. Never build the slug by hand, and never
+  link a `library/` path or a numeric id.
+- The link opens only on the archive's machine while `pha serve` is running:
+  check that it is, and say so in the answer.
 - Quote the *edited* variant only as the modernised reading; quote the *raw*
   transcription when the user wants the original wording.
 - If you used a snippet alone (short factual hit), say so; if you used context
@@ -656,7 +680,7 @@ Every substantive claim should cite the source it came from:
 | Topic, archive may use other words | — (use the CLI if the tool has no `mode`) | `pha search "…" --mode hybrid` |
 | Wider result set | `limit` up to the tool's cap | `--limit 25` |
 | One collection only | — | `pha search "…" --collection collections/COLX` |
-| Does the archive hold a work? | `pha_list_documents` | `pha documents`, `pha bib`, `ls dropbox/collections/` |
+| Does the archive hold a work? | `pha_list_documents` | `pha status`, `pha bib`, `ls dropbox/collections/` |
 | Full page raw | `pha_get_page(id, p)` → `transcribed` | `pha page DOC p` |
 | Full page edited | `pha_get_page(id, p)` → `edited` dict | `pha page DOC p --edited` |
 | Structured records of page | `pha_get_page` → `encoded` | `pha page … --json` / library files |
@@ -685,7 +709,7 @@ Every substantive claim should cite the source it came from:
       first five hits.
 - [ ] The collections that could hold the answer were swept, and the coverage
       was reported ("searched A, B; nothing in C") rather than implied.
-- [ ] "Do we have X?" was answered from the catalogue (`pha documents` /
+- [ ] "Do we have X?" was answered from the catalogue (`pha status` /
       `pha bib`), distinguishing a holding from a citation.
 - [ ] A "why" question was swept in the reference works and in the sources'
       own vocabulary before saying the archive has nothing, and equal scores
@@ -696,6 +720,8 @@ Every substantive claim should cite the source it came from:
       (`pha notes index <name>`) before it was cited or the turn ended.
 - [ ] A note that was used is reported as an earlier conclusion, kept separate
       from the source evidence, and verified against the page where it matters.
+- [ ] Every document/page citation carries its viewer link from `pha cite`;
+      the link opens only while `pha serve` is running.
 - [ ] Search results presented **numbered**, with document, page, variant.
 - [ ] Twin hits (raw + edited of the same page) deduped / explained.
 - [ ] No answer given from a bare snippet without offering the full page.
@@ -709,9 +735,9 @@ Every substantive claim should cite the source it came from:
       collection (or per name variant), warmed the cache first, and returned
       the fixed table; the lead deduplicated by (document_id, page_no) and
       reported the coverage.
-"""
+'''
 
-SKILLS_README_MD = r'''# Skills
+SKILLS_README_MD = '''# Skills
 
 This folder holds the **agent skills pha bundles with an archive** — short,
 self-contained instruction files that tell an AI agent how to operate *this*
@@ -756,7 +782,7 @@ most common tasks:
   (archive first, the web only as a labelled supplement), the **coverage
   loop** that stops "partial results" (several formulations, both search
   modes, wider limits, a sweep of the collections, and a report of what was
-  searched), and "do we have X?" as a *catalogue* question (`pha documents`)
+  searched), and "do we have X?" as a *catalogue* question (`pha status`)
   rather than a full-text one.
 - `pha-document-operations` — re-scan / re-edit / re-encode one
   **already-ingested** document or collection (`pha scan --path … --reprocess`,
@@ -874,7 +900,7 @@ above — and edit or extend the bundled ones freely. Only bundled files are
 compared; a folder of your own is never read, reported or replaced.
 '''
 
-_SKILL_ZOTERO_BIBLIOGRAPHY = """---
+_SKILL_ZOTERO_BIBLIOGRAPHY = '''---
 name: pha-zotero-bibliography
 description: Import a PDF from Zotero into personal-historical-archive (pha) and give it a bibliographic sidecar, and build or refresh the reference of a document already in the archive from the owner's Zotero library. Use when the user says they "exported from Zotero", hands over a Zotero RDF or MODS export file, asks to "add the bibliographic data / reference / citation" to a document, or wants a sidecar (`<stem>.dc.json`) beside a PDF. Covers the Zotero local API (MODS and the attachment file), the Zotero RDF export package, where the PDF belongs, the sidecar formats, the provenance rules that stop an unverified reference from being cited as fact, and the backlinks that tie a Zotero item to its archive document (`record_id` ↔ the item's `extra` plus a viewer link attachment).
 ---
@@ -970,6 +996,12 @@ item's `extra`, a link attachment) needs a confirmation from the user, see
   `403` means the local API is switched off in Zotero's advanced settings. On
   **Zotero 9 or older** the answer carries no `Zotero-Server-ID` header and the
   API is **read-only** — reading is still fine.
+- **Never read `~/Zotero/zotero.sqlite`.** While Zotero is running, current
+  data lives in the write-ahead log, so a `mode=ro` connection returns a
+  **stale snapshot** and can mis-map `items.itemID` → `items.key` — silently
+  yielding wrong answers that look authoritative. (This really happened: a
+  stale read made one Zotero record look like a different edition, and the
+  wrong conclusion was reported.) The local API is the reading route.
 - **Strip `<note>` before saving.** Zotero's MODS embeds every annotation and
   highlight the owner wrote (~86% of the bytes). They are not bibliographic
   data and must not be republished:
@@ -1066,6 +1098,28 @@ Field mapping (Zotero RDF → sidecar):
   Each file is a separate document, and **each needs its own sidecar** —
   presence-only means no sharing. (Joining the parts into one file first is
   fine too; then there is one document and one sidecar.)
+
+## A Zotero export package: `zotero-export/` is staging, then `inbox/`
+
+An *Export Items* package dropped in **`zotero-export/`** at the archive root
+is **staging**, not archive content: the folder is gitignored and sits outside
+both `dropbox/` and `inbox/`, so pha never scans it.
+
+The route, in order:
+
+1. the package lands in `zotero-export/`;
+2. its PDFs are moved to **`inbox/collections/<collection>/`**, each with its
+   own bibliographic sidecar sharing the stem;
+3. the **palaeographer and editor for that collection are chosen** into a
+   `pha.yaml` sidecar beside the documents (the owner decides — see *Before
+   you start*);
+4. **once the content is parked in `inbox/`, delete the export folder from
+   `zotero-export/`** — the inbox copy is the record, and the staging folder
+   must not accumulate.
+
+`inbox/` is a **hold area: nothing in it is ever scanned** (`pha status` lists
+it; `pha inbox --move` later relocates it into the dropbox, mirroring its
+relative path).
 
 ## Writing the sidecar
 
@@ -1210,6 +1264,16 @@ Tell the user plainly what you found and what it should be, and let them
 decide; their Zotero library is theirs. Report data-quality findings even when
 you do not act on them.
 
+To correct a record, either use the zotero.org Web API with an API key
+(`https://api.zotero.org/users/<id>/items/<key>`, sending
+`If-Unmodified-Since-Version` so a concurrent edit cannot be clobbered), or
+upgrade to Zotero 10+ and authorize a local key via the approval dialog. The
+local API is read-only on Zotero 9: `PATCH /api/users/0/items/<key>` returns
+`501 Method not implemented`, and `/api/local/authorize` is `404` (Zotero 10+
+only; check the `X-Zotero-Version` response header). A local correction in a
+sidecar is lost if the sidecars are re-fetched, so the durable fix belongs in
+Zotero.
+
 ## Verify
 
     pha bib <doc>                 # one document's reference, and whether it is verified
@@ -1277,7 +1341,7 @@ snapshot that `pha serve` and the MCP tools read is refreshed by `pha scan`,
 - [ ] Clickable link added as a `linked_url` child attachment built from
       `pha cite` (document page number — `/p001`, not the printed page), and
       `url` left as the canonical online source.
-"""
+'''
 
 _SKILL_PALEOGRAPHERS_COMPARE = r'''---
 name: palaeographers-compare

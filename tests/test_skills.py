@@ -21,7 +21,8 @@ EXPECTED = {
                            # the order of evidence and the coverage loop
                            "archive question first", "--mode keyword",
                            "--mode hybrid", "--limit 25", "coverage loop",
-                           "catalogue question", "pha documents",
+                           "catalogue question", "pha status",
+                           "pha cite", "viewer link",
                            # why questions: synthesis works and source vocabulary
                            "synthesis works", "collections/reference-works",
                            "países do Norte", "treat equal scores as a tie",

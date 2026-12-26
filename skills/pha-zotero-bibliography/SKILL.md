@@ -94,6 +94,12 @@ item's `extra`, a link attachment) needs a confirmation from the user, see
   `403` means the local API is switched off in Zotero's advanced settings. On
   **Zotero 9 or older** the answer carries no `Zotero-Server-ID` header and the
   API is **read-only** — reading is still fine.
+- **Never read `~/Zotero/zotero.sqlite`.** While Zotero is running, current
+  data lives in the write-ahead log, so a `mode=ro` connection returns a
+  **stale snapshot** and can mis-map `items.itemID` → `items.key` — silently
+  yielding wrong answers that look authoritative. (This really happened: a
+  stale read made one Zotero record look like a different edition, and the
+  wrong conclusion was reported.) The local API is the reading route.
 - **Strip `<note>` before saving.** Zotero's MODS embeds every annotation and
   highlight the owner wrote (~86% of the bytes). They are not bibliographic
   data and must not be republished:
@@ -190,6 +196,28 @@ Field mapping (Zotero RDF → sidecar):
   Each file is a separate document, and **each needs its own sidecar** —
   presence-only means no sharing. (Joining the parts into one file first is
   fine too; then there is one document and one sidecar.)
+
+## A Zotero export package: `zotero-export/` is staging, then `inbox/`
+
+An *Export Items* package dropped in **`zotero-export/`** at the archive root
+is **staging**, not archive content: the folder is gitignored and sits outside
+both `dropbox/` and `inbox/`, so pha never scans it.
+
+The route, in order:
+
+1. the package lands in `zotero-export/`;
+2. its PDFs are moved to **`inbox/collections/<collection>/`**, each with its
+   own bibliographic sidecar sharing the stem;
+3. the **palaeographer and editor for that collection are chosen** into a
+   `pha.yaml` sidecar beside the documents (the owner decides — see *Before
+   you start*);
+4. **once the content is parked in `inbox/`, delete the export folder from
+   `zotero-export/`** — the inbox copy is the record, and the staging folder
+   must not accumulate.
+
+`inbox/` is a **hold area: nothing in it is ever scanned** (`pha status` lists
+it; `pha inbox --move` later relocates it into the dropbox, mirroring its
+relative path).
 
 ## Writing the sidecar
 
@@ -333,6 +361,16 @@ that the next import silently overwrites.
 Tell the user plainly what you found and what it should be, and let them
 decide; their Zotero library is theirs. Report data-quality findings even when
 you do not act on them.
+
+To correct a record, either use the zotero.org Web API with an API key
+(`https://api.zotero.org/users/<id>/items/<key>`, sending
+`If-Unmodified-Since-Version` so a concurrent edit cannot be clobbered), or
+upgrade to Zotero 10+ and authorize a local key via the approval dialog. The
+local API is read-only on Zotero 9: `PATCH /api/users/0/items/<key>` returns
+`501 Method not implemented`, and `/api/local/authorize` is `404` (Zotero 10+
+only; check the `X-Zotero-Version` response header). A local correction in a
+sidecar is lost if the sidecars are re-fetched, so the durable fix belongs in
+Zotero.
 
 ## Verify
 

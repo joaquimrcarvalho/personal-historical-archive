@@ -1,7 +1,9 @@
 # Enhancement request — a shorter archive `AGENTS.md`, with the owner's rules in their own file
 
-**Status:** **DRAFT (2026-12-25)** — design questions settled (§8); nothing is
-implemented.
+**Status:** **IMPLEMENTED (unreleased, 2026-12-26)** — the standard template,
+search skill and tests are changed; jesuit-archive carries the standard
+`AGENTS.md` with its own `ARCHIVE-RULES.md`. A release bump is still needed to
+reach installed machines.
 **Date:** 2026-12-25. **Written against:** pha 0.56.4 (`abffab0`).
 **Found on:** jesuit-archive, while reviewing why answers about the archive did
 not carry viewer links.
@@ -398,3 +400,25 @@ search it for your document or collection instead of reading it all.
 | Identify a place in Dehergne or Pfister | `pha-place-identification` |
 | Resolve a Chinese place name | `tgaz-place-identification` |
 ~~~~
+
+## 9. Implementation (2026-12-26)
+
+The standard template is Appendix A; the OCR advice moved to `ARCHIVE_README_MD`;
+the checkout's `AGENTS.md` points at `<archive>/AGENTS.md` and
+`ARCHIVE-RULES.md`; the search skill and both embedded copies (`skills/` and
+`archive_skills.py`) ask for the viewer link and no longer name `pha documents`;
+the tests named in §5 were updated and the four new checks added.
+
+jesuit-archive was migrated in the §4.3 order: its previous `AGENTS.md` was
+committed first (`3463a349c1`), then replaced by the stamped standard file.
+`ARCHIVE-RULES.md` holds the owner's rules; the passages of §4.2 now live in
+`mpu-library-catalogue`, `pha-zotero-bibliography`, `pha-document-operations`,
+`latin-to-english-two-pass` and `archive-archivist`, and the bundled skill
+updates were applied.
+
+Two things are deliberately not in this change:
+
+- Appendix B's "On hold" bullet was left out of `ARCHIVE-RULES.md`: no archive
+  record states that hold or its date. Add it when the owner confirms the two
+  gazetteers.
+- The release version is not bumped yet.

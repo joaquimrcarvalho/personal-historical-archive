@@ -217,6 +217,11 @@ skills that ship with an archive and the pointer to `PIPELINE.md` for
 "explain how this works" questions. Read that section before the first
 user-facing answer in an archive.
 
+Before answering a question about an archive or working on it, open
+`<archive>/AGENTS.md`, and `ARCHIVE-RULES.md` beside it if there is one.
+`pha info` prints the archive's path. They are not loaded automatically
+from this checkout.
+
 The archive carries its own generated `AGENTS.md`/`README.md` and its own
 `skills/` folder, so an agent working only from the archive directory does not
 need this checkout.

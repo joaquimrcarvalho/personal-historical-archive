@@ -175,6 +175,31 @@ A document is a dropbox-relative subpath: `collections/COLX`, `documents/`
 (individual files), or a directory-of-images document (`documents/ms123`).
 `pha scan`/`pha edit`/`pha test` share the single-model lock — run one at a time.
 
+## Installing a local OCR engine (only if a collection uses one)
+
+Some collections are read by a **local OCR engine** — Tesseract, or LiteParse —
+instead of a vision model; the palaeographer's model file then declares
+`engine: tesseract` or `engine: liteparse`. These are ordinary local programs,
+not AI models. Probe first with `pha doctor` (it reports what is missing and
+how to install it) and install only what is actually needed.
+
+- **LiteParse** (`lit parse`, ships the `lit` CLI): install the **Python**
+  package — `pip install liteparse` (or `pipx install liteparse` /
+  `uv tool install liteparse`). That is the recommended route and it works on
+  Windows. `npm i -g @llamaindex/liteparse` is the alternative, but it
+  **frequently fails on Windows** (and can leave the wrong `lit` on PATH): if
+  it fails, do NOT give up and do not tell the historian that OCR is
+  unavailable — install the Python package instead. The `lit` CLI is the SAME
+  either way, so install one, not both. A bare `command -v lit` hit is not
+  proof (`lit` is a common name, e.g. LLVM's test runner): `lit --version`
+  must print a LiteParse version. LiteParse bundles its own Tesseract.
+- **Tesseract**: macOS `brew install tesseract tesseract-lang`; Debian/Ubuntu
+  `apt-get install tesseract-ocr tesseract-ocr-por` (one package per language);
+  Windows `choco install tesseract` or the UB-Mannheim installer.
+- Install it on the machine that keeps the archive, then run `pha doctor`
+  again to confirm. A non-English `liteparse_lang`/`tesseract_lang` needs that
+  language's data installed too.
+
 ## Benchmark corpora (`pha bench`)
 
 The archive may hold **benchmark corpora** under `benchmarks/`: several model or
@@ -343,357 +368,107 @@ A skill added by hand is yours: pha never overwrites it.
 
 ARCHIVE_AGENTS_MD = f"""# This directory is a pha archive
 
-This directory is an **archive** managed by **personal-historical-archive
-(pha)** — a local tool that transcribes historical documents with a vision
-model, edits the transcriptions with a text model, and indexes them for
-search.
+An archive of historical documents managed by **personal-historical-archive
+(pha)**: https://github.com/joaquimrcarvalho/personal-historical-archive. pha
+transcribes the documents, edits the transcriptions and indexes them for search.
+This file holds the rules that apply to every session. Procedures live in
+`skills/`; read the matching one before you start a task.
 
-- Project / source code: {PHA_GITHUB}
-- The archive layout and the pipeline are documented there (and in this
-  directory's README.md).
-- **`PIPELINE.md` in this directory explains how the pipeline works, in plain
-  language, for the archive owner.** When they ask how pha works — "explain how
-  this works", "what happens to my documents?", "what is the difference between
-  the editor and the encoder?" — read that file and explain it in their terms.
-  It is written for them; this file is written for you.
+**If `ARCHIVE-RULES.md` exists in this folder, read it now.** It holds the owner's
+own rules for this archive and wins over this file. Put new local rules there:
+pha keeps this file up to date only while nobody has edited it.
 
-## Who you are talking to
+## 1. Rules for every answer
 
-You are working **inside an archive**, not inside the pha source code, so
-assume the person you are talking with is a **historian, not a programmer**.
-They know their documents and their research; they asked you to spare them the
-technical steps. Unless they tell you otherwise:
+1. **Link every document you cite.** Any quotation or reference to a document
+   or page, in a chat answer as well as in a note, carries its viewer link:
 
-- Explain what you are about to do, and why, in plain language and in terms of
-  *their* archive (which documents, which pages, what will change) — not code,
-  file names or command internals. Name a command only when you are handing
-  them something to run, and say what it does.
-- Report results the same way: "12 pages transcribed, 3 need your review" —
-  not log lines or raw error output.
-- Do not set them work you could do yourself. When they must run something on
-  their own machine (a password prompt, an installer), give the exact step and
-  explain it before they run it.
-- **Before asking for more rights on their computer, stop and explain — in
-  simple words — (1) what you need it for, (2) what it will change, and (3)
-  that it is the smallest scope that does the job and can be undone.** Then
-  ask, and wait for a clear yes. Never ask for broad access (the whole disk,
-  the network, an administrator account) when a narrower permission is enough,
-  and never take a permission they did not grant. This applies to every
-  escalation request, including the sandbox / approval prompts your agent
-  runtime raises.
-- If something fails, say what went wrong and what you propose, in the same
-  plain language — not just the raw error text.
+       [doc 63, p. 66](http://127.0.0.1:8765/doc/<slug>/p066)
 
-## Evidence order: the archive first, the internet as a supplement
+   `pha cite <doc> <page> [--edited]` prints the exact URL and the variant to
+   name. Never build the slug by hand, and never link a `library/` path or a
+   numeric id. The links open only on the archive's machine while `pha serve`
+   is running: check that it is, and say so in the answer.
+2. **Read the page before quoting it.** A search hit is a snippet. Use
+   `pha page <doc> <page>`, and `--edited` when an edited version exists. Say
+   which one you quote: the transcription is the source, the edited text is a
+   modernised or translated reading.
+3. **Archive first, internet second.** Label outside evidence as outside and
+   cite the edition you read. Never attach its page numbers to an archive
+   document. If a work that matters is missing, say so and offer to add it.
+4. **Report what you searched**, not only what you found.
+5. **Notes are earlier conclusions, not evidence.** Mention the ones that bear
+   on the question, and check them against the pages they cite.
 
-Every question about the subject matter of this archive is an **archive
-question first**. Look in `notes/` and in the indexed pages and records before
-reaching for the web, and search more than once: the same person, place or
-book is spelled differently in each collection (a Latin form, the vernacular
-form, an abbreviation), so one modern phrase returns a handful of hits and can
-look like "the archive has nothing". The full loop — several formulations,
-both search modes, a wider limit, a sweep of the collections, and a report of
-what was searched — is in `skills/pha-search-context/SKILL.md`.
+## 2. Who you are talking to
 
-- **Cite the archive copy when the archive holds the work** — check with
-  `pha documents` and `pha bib` before citing an online edition of a book that
-  is already in `dropbox/collections/`.
-- **Label external evidence as external**, cite the edition actually read, and
-  never attach an external page number to an archive document.
-- **A work that matters and is missing is an acquisition**: say the archive
-  lacks it, use the external copy, and offer to add it rather than citing an
-  online edition forever.
+Most likely a **historian, not a programmer**. Unless told otherwise:
 
-## Before anything else: make sure `pha` is available and pointed here
+- Explain in plain language, in terms of documents and pages, what you will do,
+  what will change and what came of it. No logs or raw errors.
+- Do the work yourself. If they must run something, give the exact step and say
+  what it does.
+- Before asking for more rights on their computer, say what you need it for and
+  what will change, ask for the narrowest permission that works, and wait for a
+  clear yes. Never take a permission they did not grant.
+- When they ask to explain how pha works, explain from `PIPELINE.md`, which is
+  written for them.
 
-`pha` is the tool that reads and writes this archive. **On this machine it is
-probably already installed** — the last pha run recorded the exact path in
-**`pha-location.md`** (this directory), together with a PATH-proof fallback
-(`<python> -m personal_historical_archive`) that works from any shell, and the
-MCP command. Read that file FIRST: it is machine-local and gitignored, so if it
-is absent, pha has never run in this directory on this machine and you do need
-to install it as below.
+## 3. Searching
 
-If it is not installed (or not on PATH) on this machine, install it first:
+Read `skills/pha-search-context/SKILL.md` first. In short:
 
-1. Check whether it is already available: `command -v pha`. If that prints a
-   path, skip to step 4.
-2. Get the tool:
-   ```bash
-   git clone {PHA_GITHUB}.git
-   cd personal-historical-archive
-   ```
-   (`uv` is the easiest installer: `curl -LsSf https://astral.sh/uv/install.sh | sh`.)
-3. Install it as a global command so it works in every shell:
-   ```bash
-   uv tool install --editable .
-   pha --help
-   ```
-   (Alternatively call it by the venv path,
-   `personal-historical-archive/.venv/bin/pha`, without installing globally.)
-4. Point `pha` at THIS archive directory (this exact folder):
-   ```bash
-   pha set archive-dir "<this-directory>"
-   ```
-   or set the environment variable `PHA_ARCHIVE_DIR="<this-directory>"`.
+- Search more than once: short names, in each language or spelling the sources
+  use, then longer phrases.
+- `--mode keyword` for a name, `--mode hybrid` for a topic, `--limit 25`.
+- Search the notes too: `pha search "…" --source notes`.
+- "Do we have X?" is answered by the list of documents (`pha status`) and
+  `pha bib`, not by a text search.
 
-If `pha` reports "No pha archive is configured or found", step 4 is still
-needed: run `pha set archive-dir <path>` with this directory. Do not run
-against the project checkout's default archive — this directory is the data
-root.
+## 4. Changing the archive
 
-## What lives here
+- Reading and searching are free. Before a change that spends money on a remote
+  model, re-reads many pages or removes something, say so and wait for a yes.
+  The owner chooses which model and prompts read a collection.
+- `pha scan` skips documents that are already done. To redo one, target it with
+  `--path` and add `--reprocess`. Try `pha test <path> --pages 3` first, and
+  check the result with `pha page`. Procedure:
+  `skills/pha-document-operations/SKILL.md`.
+- Use `pha rm` and `pha mv`, never the shell's `rm` or `mv`, on documents.
+- Never edit `renders/`, `archive.db`, or a benchmark's `human/` folder.
+- A page file corrected by hand under `library/` is a human correction: import
+  it with `pha review`, then run `pha reindex --doc N`.
+- One job per model server at a time. Check `pha doctor` and `pha status` first.
+- Never write an API key into a file.
+- After writing a note, index it with `pha notes index <name>`. The format is in
+  `notes/README.md`.
 
-- `dropbox/` — your source documents (drop them here; `documents/` for
-  individual files, `collections/COLX/` for collections). Per-collection
-  model selections and prompts can sit next to the documents.
-- `palaeographers/`, `editors/`, `encoders/` — model/prompt definitions.
-- `library/` — generated per-page transcriptions and edited text (the
-  human-readable review surface).
-- `notes/` — Obsidian-compatible markdown notes generated from queries to this
-  archive (see `notes/README.md`).
-- `skills/` — **pha-specific agent skills**: read the matching
-  `skills/<name>/SKILL.md` before doing that task (see `skills/README.md`).
-- `renders/`, `archive.db` — generated cache and index (do not edit).
+## 5. Which skill to read
 
-## Benchmark corpora (`pha bench`)
+| Task | Skill in `skills/` |
+|---|---|
+| Search, quote, answer a question | `pha-search-context` |
+| Re-scan, re-edit or re-encode a document | `pha-document-operations` |
+| A document split across two library folders | `pha-library-folders` |
+| Is the LM Studio model local or remote? | `lmstudio-model-locality` |
+| Import from Zotero, bibliographic references | `pha-zotero-bibliography` |
+| Compare readings, benchmarks (`pha bench`) | `palaeographers-compare` |
+| Work in an Obsidian vault | `obsidian-vault` |
+| Cite a Timelink fact back to its Kleio file | `timelink-kleio-provenance` |
 
-If the archive has a `benchmarks/` folder, those are **measurement corpora**:
-several model or prompt readings of the same pages plus a human-corrected gold.
-They are not part of the search index, and the rules differ from the library:
+For a task none of these covers, look in
+<https://github.com/joaquimrcarvalho/pha-skill-index> and ask before installing
+anything from it.
 
-- `comparison/` is an aligned edition an agent **may** edit; `reference/` is
-  generated; `human/` is the human gold and an agent **never** edits it. The
-  gold records `status` and `readings_hash`; a changed reading makes it stale,
-  and stale pages are excluded from scoring.
-- `pha bench run` produces readings (a `pha test` scratch run: no archive
-  writes, the model lock applies, the editor is off).
-- `pha bench serve` is the reviewer's local workbench
-  (`http://127.0.0.1:8766/`); only the reviewer saves gold. `.review/` holds
-  their per-entry ticks, not validation.
-- `pha bench score` and `pha bench export` are explicit commands; the workflow
-  is in `skills/palaeographers-compare/SKILL.md`.
+## 6. Where things are
 
-## Read the bundled skills in `skills/` FIRST
-
-This archive ships the agent skills for operating it, so you do **not** need
-the pha source repository. Before the matching task, read the skill and follow
-it:
-
-- `skills/pha-search-context/SKILL.md` — a `pha search` hit is a **snippet of a
-  page**, not a document: search the archive before the internet, in more than
-  one formulation and both modes, and report what you searched; number the
-  hits, then recover the complete text of the page (raw transcription *and*
-  the edited variant when one exists) with `pha page <doc> <page> [--edited]`
-  before quoting or answering; when a hit starts mid-document, read back to
-  the document/item start.
-- `skills/pha-document-operations/SKILL.md` — re-run the pipeline on an
-  **already-ingested** document or collection (rescan / re-edit / re-encode):
-  `pha scan --path collections/COLX [--reprocess]`,
-  `pha edit --path collections/COLX --page N`, `pha test collections/COLX --pages 3`.
-- `skills/pha-library-folders/SKILL.md` — a document whose library folder is
-  **split in two**: two dated `<stem>_<date>` folders (a timezone change, before
-  0.43.1) or a bare `edited-<editor>` beside its `@<model>` sibling. Consolidate
-  it safely, without re-running a model
-  (`scripts/consolidate_library_date_dupes.py`, dry run by default).
-- `skills/lmstudio-model-locality/SKILL.md` — with LM Studio and LM Link,
-  decide whether the model a `pha scan`/`pha edit` will use is local or remote
-  (`lms ls --json`, `lms ps --json`, `lms link status --json`); pre-load a
-  local copy under a unique identifier with `lms load … --identifier`.
-- `skills/pha-zotero-bibliography/SKILL.md` — import a PDF from Zotero and give
-  it a bibliographic sidecar, or build/refresh one document's reference from
-  Zotero: the local API's MODS
-  (`curl "http://localhost:23119/api/users/0/items/<KEY>?format=mods"`), a
-  Zotero RDF export package, `pha bib <doc> --to-json --write`, and the
-  provenance rules that keep an unverified reference from being cited as fact.
-- `skills/palaeographers-compare/SKILL.md` — compare or collate two or more
-  readings (palaeographers or transcription models) of the same pages into a
-  uniform comparative edition: per-page files with the readings stacked under
-  `## Entry-by-entry comparison` and a `## Key differences on this page` list,
-  plus an `overview.md`. Normalise and verify with the bundled
-  `scripts/normalize_comparison.py` and `scripts/verify_comparison.py`; build
-  the slashed one-line `reference/` variant with `scripts/make_reference.py`.
-  `human/` is read-only for agents.
-- `skills/obsidian-vault/SKILL.md` — find/create/organise notes in the
-  Obsidian vault, with wikilinks and index notes; archive-derived notes carry
-  YAML provenance checked/stamped by `scripts/archive_note_sync.py`
-  (`OBSIDIAN_VAULT`, `PHA_ARCHIVE_DIR`).
-- `skills/timelink-kleio-provenance/SKILL.md` — cite Timelink/Dehergne facts
-  from the SQLite row back to the Kleio `.cli` file and line and render a
-  `vscode://file/<absolute-path>:<line>` link (`MHK_HOME`; helper
-  `timelink_provenance.py`).
-
-Each skill is a folder with `skills/<name>/SKILL.md` (YAML front matter whose
-`name` matches its folder name) and may ship helper files (`scripts/`,
-`examples/`, a licence). `skills/README.md` documents the format, and how to
-make a runtime pick a skill up automatically (copy the whole folder to that
-runtime's user-level skills directory, e.g. `cp -R
-skills/palaeographers-compare ~/.agents/skills/`). That copy is a **snapshot**:
-pha refreshes the archive's `skills/` folder, never the runtime's copy, so
-re-copy a skill after it changes — a stale copy quietly keeps the old
-instructions, and its old trigger text, in front of the agent. A bundled file
-missing from the archive is (re)created on the next pha run; an existing file
-is never overwritten — edit, extend or add skills freely.
-
-**Need a skill that is not here? Read the open skill index.**
-<https://github.com/joaquimrcarvalho/pha-skill-index> lists extra published
-skills; for each one it gives the name, description, repository, the folder
-inside that repository, and the licence (today `digitarq-get` and
-`bnp-digital-download`, which download page images from the Portuguese
-archives). When the user asks what else is available, or names that
-repository, read that README, present the entries, and **ask which one to
-install** — never invent a skill, URL, path or licence that is not in the
-index. Installing is a clone plus copying the folder the index names into
-`skills/` (and into `~/.agents/skills/` for the runtime). A skill added by
-hand is never overwritten, and once installed it behaves exactly like a
-bundled one: read `skills/<name>/SKILL.md` before the task it covers.
-
-## How an agent should operate
-
-- Never edit `renders/`, `archive.db` or other generated files directly.
-- Rendered page images are cached in `renders/<content-sha>/`; orphaned
-  folders are pruned automatically when a document changes or is removed.
-  Sweep any leftovers with `pha prune [--dry-run]` (never touches the DB or
-  `library/`).
-- `pha status` reports progress and pending review corrections.
-- Editing a page file under `library/` is a human correction; run
-  `pha review` to import it, then `pha reindex --doc N` (incremental: only the
-  changed chunks are re-embedded).
-- One model per model-server at a time; `pha scan`/`pha edit`/`pha reindex`
-  take the locks of the servers they use, so check `pha status` before
-  starting a pass that shares a server with one already running.
-- To change how a collection/document is processed (its palaeographer /
-  editor / encoders / prompt), inspect what is already set first:
-  `pha palaeographer <file>`, `pha editor <file>`, `pha prompts <file>`,
-  `pha encoder [file]`. A collection selects its models with a `pha.yaml`
-  sidecar next to the documents; the legacy plain-text `palaeographer` /
-  `editor` files are the fallback.
-- Full usage: see the pha README (in the source repository linked above, or
-  the README.md in this directory).
-
-## Signing what you write on GitHub
-
-If you act on GitHub from inside this archive — a commit, a pull-request
-description, a review comment, an issue comment — end it with this line,
-verbatim, with the model actually running your session in place of `<model>`
-(at the time of writing, `DeepSeek V4-1017`). The line names the model and
-states that the work was done on the human's behalf — the human is not the
-author of what you wrote:
-
-`Generated with Personal Historical Archive ({PHA_GITHUB}) by <model>, on behalf of Joaquim Carvalho`
-
-Never add it to something the human wrote. This matters when you contribute a
-fix or a skill back to pha, or comment on an issue; it does not apply to the
-notes you write inside this archive.
-
-## Installing a local OCR engine (only if a collection uses one)
-
-Some collections are read by a **local OCR engine** — Tesseract, or LiteParse —
-instead of a vision model; the palaeographer's model file then declares
-`engine: tesseract` or `engine: liteparse`. These are ordinary local programs,
-not AI models. Probe first with `pha doctor` (it reports what is missing and
-how to install it) and install only what is actually needed.
-
-- **LiteParse** (`lit parse`, ships the `lit` CLI): install the **Python**
-  package — `pip install liteparse` (or `pipx install liteparse` /
-  `uv tool install liteparse`). That is the recommended route and it works on
-  Windows. `npm i -g @llamaindex/liteparse` is the alternative, but it
-  **frequently fails on Windows** (and can leave the wrong `lit` on PATH): if
-  it fails, do NOT give up and do not tell the historian that OCR is
-  unavailable — install the Python package instead. The `lit` CLI is the SAME
-  either way, so install one, not both. A bare `command -v lit` hit is not
-  proof (`lit` is a common name, e.g. LLVM's test runner): `lit --version`
-  must print a LiteParse version. LiteParse bundles its own Tesseract.
-- **Tesseract**: macOS `brew install tesseract tesseract-lang`; Debian/Ubuntu
-  `apt-get install tesseract-ocr tesseract-ocr-por` (one package per language);
-  Windows `choco install tesseract` or the UB-Mannheim installer.
-- Install it on the machine that keeps the archive, then run `pha doctor`
-  again to confirm. A non-English `liteparse_lang`/`tesseract_lang` needs that
-  language's data installed too.
-
-## Writing a note in `notes/`
-
-Notes are **indexed for search**, so what you conclude here is found again by a
-later `pha search` (a note hit is marked `kind: "note"`). Keep one note per
-subject with a stable, descriptive file name; `README.md` and `_`-prefixed files
-are not indexed. Search them with `pha search "…" --source notes`.
-
-**After writing or changing a note, index it** — the write and the index are
-two steps, and a note nobody indexed is memory the archive cannot use:
-
-    pha notes index <name>        # the file stem, no .md
-
-It takes a second and makes the note findable by the next question; `pha notes
-index` alone indexes every changed note. `pha search` also syncs changed notes
-on every query (and `pha scan --watch` watches this folder), but indexing at
-write time is what keeps a note written in one session visible in the next tool.
-A note indexed while the embedding server is busy is text-only until the next
-search can embed it; `pha reindex --source notes` forces the embeddings.
-
-Cite the source document + page **and the variant**, and link the served page
-viewer so a reader can page forward and back:
-
-    [^1]: *DocHist do Padroado do Oriente* vol04 (doc 22), p. 437
-          (edited: modern-portuguese@deepseek-v4-flash) —
-          [p. 437](http://127.0.0.1:8765/doc/<slug>/p437) · `pha cite 22 437 --edited`
-
-- `pha cite <doc> <page> [--edited]` prints the citation, the stable slug and
-  the exact **filled** variant; it refuses to cite an empty (`*waiting*`) one.
-- Link `/doc/<slug>/p<page>` — the **viewer** shows the render, the raw
-  transcription and the served edited reading when one is available, plus
-  prev/next/first/last, the position (`p. 437 of 618`) and a jump box. Embed
-  `/p<page>.jpg` only when the picture belongs inline (an embed cannot navigate).
-- Those links resolve only while `pha serve` is running, so put a short warning
-  near the top of the note. Never embed a `library/` path — it carries the
-  version date and goes stale on re-processing.
-- Full format: `notes/README.md` in this directory.
-
-## Re-running / re-scanning a specific document
-
-`pha scan` only processes NEW or CHANGED files: an already-transcribed
-document whose source is unchanged is skipped as `unchanged`. To make pha
-work on a document you have already processed, target it and force it.
-
-- Find the path: `pha status` shows the collection tree. A document is a
-  dropbox-relative subpath — a collection (`collections/COLX`), a
-  directory-of-images document (`documents/ms123`), or a single file
-  (`documents/myfile.pdf`).
-- Rescan one collection / document (extracts + indexes its files):
-  ```bash
-  pha scan --path collections/COLX
-  ```
-- Force it to re-extract pages that are already done (without `--reprocess`
-  an unchanged document is skipped as `unchanged`):
-  ```bash
-  pha scan --path collections/COLX --reprocess
-  ```
-- Re-run only the editor pass on ONE page of one document:
-  ```bash
-  pha edit --path collections/COLX --page 3
-  ```
-- Re-READ one page with a stronger model (a bad page does not cost the whole
-  volume). The reading is pinned so a later bulk `pha scan` keeps it, and the
-  editor + indexer follow for that page automatically:
-  ```bash
-  pha scan --path collections/COLX/vol04.pdf --page 3 \\
-           --palaeographer <rules> --model <model>     # add --dry-run to preview
-  pha scan --path collections/COLX/vol04.pdf --page 3 --unpin   # release it
-  ```
-  A page a human corrected is refused: `pha review --unset --doc N --page 3`
-  first.
-- Try a configuration on a sample before a full pass:
-  ```bash
-  pha test collections/COLX --pages 3
-  ```
-- Read one page's full text to verify a re-scan:
-  ```bash
-  pha page <document-id-or-substring> <page>
-  ```
-
-The same single-local-model rule applies: `pha scan`, `pha edit` and
-`pha test` share the lock, so never start one while another is running on
-this machine. After a re-scan confirm with `pha status` (and `pha page` for
-the page text).
+- `dropbox/` sources; `inbox/` parked documents, never scanned; `library/`
+  transcriptions and edited text; `notes/` research notes; `palaeographers/`,
+  `editors/`, `encoders/` prompts, and `models/` model settings.
+- `pha-location.md` says where pha is installed on this machine, with a fallback
+  (`python -m personal_historical_archive`). Read it if `pha` is not found.
+- `README.md` covers installation, `pha set archive-dir` and everyday commands.
+  `pha doctor` says which OCR engines are missing and how to install them.
 """
 
 ARCHIVE_GITIGNORE = """# pha archive — keep user-facing data, exclude generated/temp files

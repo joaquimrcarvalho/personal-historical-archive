@@ -43,7 +43,7 @@ most common tasks:
   (archive first, the web only as a labelled supplement), the **coverage
   loop** that stops "partial results" (several formulations, both search
   modes, wider limits, a sweep of the collections, and a report of what was
-  searched), and "do we have X?" as a *catalogue* question (`pha documents`)
+  searched), and "do we have X?" as a *catalogue* question (`pha status`)
   rather than a full-text one.
 - `pha-document-operations` — re-scan / re-edit / re-encode one
   **already-ingested** document or collection (`pha scan --path … --reprocess`,

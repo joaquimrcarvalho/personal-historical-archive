@@ -142,6 +142,20 @@ start one while another is using the same server — check `pha status` /
 `pha_extraction_status` first, and if a pass is running, wait (or, in Profile
 D, poll `pha_job_status`). `pha doctor` lists the servers and their capacity.
 
+A job can be skipped **and still exit 0**: `pha test` and `pha edit` take the
+same lock as a running `pha scan`, and a blocked test prints "another job is
+using a model" and exits without doing anything. Check for a running pass
+yourself (`pgrep -fl pha`) rather than trusting the exit code, and never edit a
+collection's `pha.yaml` while a scan of that collection is in flight — a
+changed editor name writes a second `edited-…` variant and splits the volume.
+
+`pha status`'s "no progress for Nh — stalled?" flag is **unreliable**: it has
+been both a false positive (page files were being written the whole time) and
+a true one (nothing written for hours). Verify by counting the page files
+under `library/…/edited-*/` and looking at their modification times. Note
+that `ps` is blocked in the agent sandbox — an empty `ps` result is a denied
+command, not proof that a process exited; use `pgrep -fl pha`.
+
 ### 4. Verify the result
 
 - `pha status` (D: `pha_status`, M: `pha_extraction_status`) confirms the

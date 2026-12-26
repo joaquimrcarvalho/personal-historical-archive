@@ -32,10 +32,10 @@ def test_init_archive_creates_structure(tmp_path):
     assert "pha" in agents and "github.com" in agents
     readme = (p / "README.md").read_text(encoding="utf-8")
     assert "pha" in readme and "github.com" in readme
-    # both first-read files must tell an agent how to install pha and point
-    # it at THIS archive
+    # the archive README carries the install steps; both first-read files point
+    # at this archive's path setting
+    assert "uv tool install --editable" in readme
     for text in (agents, readme):
-        assert "uv tool install --editable" in text
         assert "pha set archive-dir" in text
     # both must guide an agent to re-run ONE document/collection without
     # needing the source: find the path, target it, and force the pass.

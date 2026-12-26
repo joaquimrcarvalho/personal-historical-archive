@@ -6,6 +6,7 @@ user's edits, and without touching the project checkout's own docs.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from personal_historical_archive import archive_init as ai
@@ -26,17 +27,17 @@ def test_archive_docs_tell_agents_the_user_is_a_historian():
     # the escalation rule, phrased plainly (what / why / what changes / narrowest)
     assert "more rights" in agents
     assert "what will change" in agents
-    assert "narrower permission" in agents
+    assert "narrowest permission" in agents
 
 
 def test_archive_agents_md_carries_the_ocr_install_advice():
     """The OCR engines are installed BY the agent running in the archive, so
-    the Python-package-first LiteParse advice lives in the archive AGENTS.md
+    the Python-package-first LiteParse advice lives in the archive README.md
     (not in the historian-facing guide)."""
-    agents = ai.ARCHIVE_AGENTS_MD
-    assert "pip install liteparse" in agents
-    assert "frequently fails on Windows" in agents
-    assert "do NOT give up" in agents
+    readme = ai.ARCHIVE_README_MD
+    assert "pip install liteparse" in readme
+    assert "frequently fails on Windows" in readme
+    assert "do NOT give up" in readme
 
 
 def test_init_archive_stamps_the_docs(tmp_path):
@@ -70,14 +71,77 @@ def test_the_archive_docs_point_at_the_pipeline_explanation():
     assert "explain how" in ai.ARCHIVE_AGENTS_MD.lower()
 
 
-def test_archive_agents_md_tells_agents_to_sign_github_output():
-    """Anything an agent writes on GitHub — commit, PR, review or issue comment
-    — carries the attribution signature naming the model that wrote it."""
+def test_archive_agents_md_does_not_sign_for_the_owner():
+    """The standard file speaks for any archive owner, so it names no person.
+    The checkout's own contract keeps the GitHub signature rule."""
     agents = ai.ARCHIVE_AGENTS_MD
-    assert "on behalf of Joaquim Carvalho" in agents
-    assert f"({ai.PHA_GITHUB})" in agents
-    assert "<model>" in agents and "DeepSeek V4-1017" in agents
-    assert "Never add it to something the human wrote" in agents
+    assert "on behalf of Joaquim Carvalho" not in agents
+    assert "DeepSeek V4-1017" not in agents
+
+
+def test_archive_agents_md_opens_with_the_answer_rules():
+    """The viewer link is the first rule, before anything about the archive."""
+    first_section = ai.ARCHIVE_AGENTS_MD.split("\n## 2.", 1)[0]
+    assert "viewer link" in first_section
+    assert "pha cite" in first_section
+    assert "http://127.0.0.1:8765/doc/" in first_section
+
+
+def test_archive_agents_md_names_archive_rules_and_refresh_leaves_it_alone(tmp_path):
+    """Owner rules live in ARCHIVE-RULES.md: the standard file sends the agent
+    there, init-archive does not create it, and a refresh never touches it."""
+    assert "ARCHIVE-RULES.md" in ai.ARCHIVE_AGENTS_MD
+    assert "wins over this file" in ai.ARCHIVE_AGENTS_MD
+    p = tmp_path / "arc"
+    ai.init_archive(p)
+    assert not (p / "ARCHIVE-RULES.md").exists()
+    rules = p / "ARCHIVE-RULES.md"
+    content = "# Rules for this archive\n\nDo not scan without a clear yes.\n"
+    rules.write_text(content, encoding="utf-8")
+    ai.refresh_archive_agent_docs(p)
+    assert rules.read_text(encoding="utf-8") == content
+
+
+def _pha_commands(text: str) -> set[str]:
+    """Every `pha <command>` written as inline code or as a fenced-block line."""
+    found: set[str] = set()
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            m = re.match(r"(?:\$\s+)?pha\s+([a-z][a-z0-9_-]*)", stripped)
+            if m:
+                found.add(m.group(1))
+        for span in re.findall(r"`([^`\n]+)`", line):
+            m = re.match(r"pha\s+([a-z][a-z0-9_-]*)", span.strip())
+            if m:
+                found.add(m.group(1))
+    return found
+
+
+def test_every_pha_command_in_archive_docs_and_skills_exists():
+    """No shipped instruction may name a subcommand pha does not have
+    (the old template named the non-existent `pha documents`)."""
+    cli = (Path(__file__).resolve().parents[1] /
+           "src" / "personal_historical_archive" / "cli.py").read_text(encoding="utf-8")
+    real = set(re.findall(r'sub\.add_parser\(\s*"([a-z0-9_-]+)"', cli))
+    texts = [ai.ARCHIVE_AGENTS_MD, ai.ARCHIVE_README_MD]
+    texts += [p.read_text(encoding="utf-8")
+              for p in sorted((Path(__file__).resolve().parents[1] / "skills").glob("*/SKILL.md"))]
+    unknown = {cmd for text in texts for cmd in _pha_commands(text)} - real
+    assert not unknown, f"archive docs name non-existent pha commands: {sorted(unknown)}"
+
+
+def test_standard_agents_md_lists_every_bundled_skill():
+    """Every skill shipped in skills/ has a row in the 'Which skill to read' table."""
+    section = ai.ARCHIVE_AGENTS_MD.split("## 5. Which skill to read", 1)[1]
+    section = section.split("## 6.", 1)[0]
+    root = Path(__file__).resolve().parents[1]
+    for skill_dir in sorted(p for p in (root / "skills").iterdir() if p.is_dir()):
+        assert f"`{skill_dir.name}`" in section, f"skill {skill_dir.name} missing from the table"
 
 
 def test_repo_contract_documents_the_same_signature():
