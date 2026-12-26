@@ -651,7 +651,9 @@ def render_page(wb: Workbench, corpus: bench.Corpus, page: str,
             + f'<p class="muted">{data["flagged"]} of {len(data["rows"])} entries are '
               'flagged for the image: a name with no majority, a differing number, '
               f'or an illegible mark. · <strong id="donecount">0 / {len(data["rows"])}'
-              '</strong> reviewed</p>'
+              '</strong> reviewed '
+              '<button type="button" id="markall" '
+              'title="tick every entry on this page as reviewed">Mark all reviewed</button></p>'
             + rules_html
             + (f'<p class="ok">Draft saved — your ticks are kept for when you '
                'come back.</p>' if saved and saved_status == bench.STATUS_DRAFT else
@@ -723,6 +725,7 @@ def render_page(wb: Workbench, corpus: bench.Corpus, page: str,
             "<script>(function(){"
             "const boxes=Array.from(document.querySelectorAll('input[data-done]'));"
             "const out=document.getElementById('donecount');"
+            "const markall=document.getElementById('markall');"
             "const form=document.getElementById('saveform');"
             "const KEY='pha-bench-review:'+(form?form.dataset.reviewKey:'');"
             "const saved=form?form.dataset.saved:'';"
@@ -764,6 +767,8 @@ def render_page(wb: Workbench, corpus: bench.Corpus, page: str,
             "b.addEventListener('change',()=>{if(!ready){apply(read());return;}"
             "b.closest('.entry')"
             ".classList.toggle('done',b.checked);upd();write();});});"
+            "if(markall)markall.addEventListener('click',()=>{apply(new Set("
+            "boxes.map(b=>Number(b.dataset.done))));write();});"
             "})();</script>")
     return html_page(f"pha bench — {page}", body,
                      f"<style>{BENCH_CSS}</style>")

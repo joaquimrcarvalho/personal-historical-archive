@@ -634,7 +634,9 @@ bench` command group is the engine. Concretely:
   (orthographic noise does not flag). A per-entry **reviewed** tick (session
   state in `<corpus>/.review/<page>.json`, mirrored in `localStorage`, keyed by
   the `readings_hash`) lets a long page be resumed across breaks and machines;
-  Save gold clears the ticks, Save draft keeps them.
+  Save gold clears the ticks, Save draft keeps them. A **Mark all reviewed**
+  button ticks every entry on the page in one click; Save gold is still the
+  separate save step.
 - **Save contract implemented**: form token, `base` hash guard (a file changed
   on disk is never overwritten), contiguous entries, a required reviewer, the
   structural verifier run on the exact bytes before an atomic replace,

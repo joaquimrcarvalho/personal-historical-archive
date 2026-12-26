@@ -525,6 +525,16 @@ def test_each_entry_has_a_review_checkbox(cfg):
     assert '<input type="checkbox" data-done="1" checked' not in page
 
 
+def test_page_has_a_mark_all_reviewed_button(cfg):
+    """A long page can be ticked all at once; Save gold is still the save step."""
+    corpus = make_corpus(cfg)
+    page = benchui.render_page(benchui.Workbench(cfg), corpus, "001").decode()
+    assert '<button type="button" id="markall"' in page
+    assert ">Mark all reviewed</button>" in page
+    assert "const markall=document.getElementById('markall');" in page
+    assert "boxes.map(b=>Number(b.dataset.done))" in page
+
+
 def test_http_save_draft_keeps_ticks_message(cfg):
     corpus = make_corpus(cfg)
     server = benchui.make_server(cfg, port=0, quiet=True)
