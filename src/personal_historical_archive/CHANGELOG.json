@@ -804,6 +804,24 @@
           "commit": "abffab040665"
         }
       ]
+    },
+    "0.58.0": {
+      "date": "2026-12-26",
+      "summary": "Benchmark scores are now pooled by gold characters and gold words, nearly blank pages are reported separately, WER is reported with brief explanations of every score column, and comparisons no longer collapse pages when a reader is missing or formats rows differently.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "bench",
+          "text": "pooled scoring with WER, blank-page split and safer review",
+          "commit": "d3208e440e90"
+        },
+        {
+          "type": "feat",
+          "scope": "bench",
+          "text": "add a Mark all reviewed button to the workbench",
+          "commit": "b2312c3245ec"
+        }
+      ]
     }
   }
 }
