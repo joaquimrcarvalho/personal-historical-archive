@@ -177,7 +177,7 @@ def test_save_refuses_stale_base(cfg):
     assert "changed on disk" in str(exc.value)
 
 
-def test_save_refuses_missing_reviewer_empty_entry_and_bad_token(cfg):
+def test_save_refuses_missing_reviewer_and_bad_token(cfg):
     corpus = make_corpus(cfg)
     wb = benchui.Workbench(cfg)
     fields, _ = rows_fields(wb, corpus)
@@ -189,15 +189,52 @@ def test_save_refuses_missing_reviewer_empty_entry_and_bad_token(cfg):
     assert "reviewer" in str(exc.value)
 
     fields, _ = rows_fields(wb, corpus)
-    fields["e2"] = ""
-    with pytest.raises(benchui.SaveError) as exc:
-        benchui.save_gold(wb, corpus, "001", fields, wb.token)
-    assert "[2] is empty" in str(exc.value)
-
-    fields, _ = rows_fields(wb, corpus)
     with pytest.raises(benchui.SaveError) as exc:
         benchui.save_gold(wb, corpus, "001", fields, "not-the-token")
     assert exc.value.status == 409
+
+
+def test_save_gold_allows_an_empty_extra_entry(cfg):
+    corpus = make_corpus(cfg)
+    wb = benchui.Workbench(cfg)
+    fields, _ = rows_fields(wb, corpus)
+    fields["e2"] = ""
+    benchui.save_gold(wb, corpus, "001", fields, wb.token)
+    assert corpus.is_gold("001")
+    gold = corpus.gold_path("001").read_text(encoding="utf-8")
+    assert bench.entry_texts(gold) == {1: "P. Manuel Rodrigues, professo. EDITED",
+                                       2: ""}
+    assert bench.verify_gold_text(gold, corpus.readings_hash("001"))[0] == []
+    assert bench.score_page(corpus, "001")["scored"] is True
+
+
+def test_save_error_keeps_the_submitted_text_in_the_form(cfg):
+    corpus = make_corpus(cfg)
+    raw = yaml.safe_load((corpus.root / "bench.yaml").read_text())
+    raw["gold"]["reviewer"] = ""
+    (corpus.root / "bench.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    server = benchui.make_server(cfg, port=0, quiet=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        wb = server.wb
+        fields, _ = rows_fields(wb, corpus)
+        fields["e1"] = "my edited reading that must survive"
+        fields["reviewer"] = ""
+        data = urllib.parse.urlencode({**fields, "token": wb.token}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/save", data=data, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        body = exc.value.read().decode()
+        assert exc.value.code == 400
+        assert "reviewer name is required" in body
+        assert "my edited reading that must survive" in body
+        assert not corpus.gold_path("001").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_save_preserves_rules_and_notes(cfg):

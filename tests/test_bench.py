@@ -323,17 +323,41 @@ def test_build_comparison_lines_profile(cfg):
     assert "1. gamma delta" in text and "2. gamma epsilon" in text
 
 
+def test_lines_comparison_treats_a_missing_reader_as_missing_not_divergence(cfg):
+    corpus = make_corpus(cfg, readers=("A", "B", "C"))
+    write_reading(corpus.root, "A", "001", "alpha beta\ngamma delta")
+    write_reading(corpus.root, "C", "001", "alpha beta\ngamma epsilon")
+    # B has no reading for this page.
+    res = bench.build_comparison(corpus, profile="lines")
+    text = corpus.comparison_path("001").read_text(encoding="utf-8")
+    assert res["stats"][0]["entries"] == 2
+    assert text.count("\n[") == 2            # one entry per line, not one per page
+    assert "2. [missing]" in text
+    assert bench.verify_comparison_text(text, readings=3) == []
+
+
 def test_build_comparison_divergent_readings(cfg):
     corpus = make_corpus(cfg)
     write_reading(corpus.root, "A", "001", "1. one\n2. two\n3. three")
     write_reading(corpus.root, "B", "001", "[blank page]")
-    bench.build_comparison(corpus, profile="auto")
+    bench.build_comparison(corpus, profile="tabular")
     text = corpus.comparison_path("001").read_text(encoding="utf-8")
     assert "[1] 1. one" in text            # row numbering is stripped in the full dump
     assert "[2] 1. [blank page]" in text
     bench.build_reference(corpus)
     ref = corpus.reference_path("001").read_text(encoding="utf-8")
     assert "diverge fundamentally" in ref
+
+
+def test_auto_compare_uses_lines_when_readers_format_rows_differently(cfg):
+    corpus = make_corpus(cfg)
+    write_reading(corpus.root, "A", "001", "1. one\n2. two\n3. three")
+    write_reading(corpus.root, "B", "001", "one\ntwo\nthree")
+    res = bench.build_comparison(corpus, profile="auto")
+    assert res["stats"][0]["profile"] == "lines"
+    text = corpus.comparison_path("001").read_text(encoding="utf-8")
+    assert text.count("\n[") == 3
+    assert bench.verify_comparison_text(text, readings=2) == []
 
 
 def test_reference_refuses_more_readings_than_declared(cfg):

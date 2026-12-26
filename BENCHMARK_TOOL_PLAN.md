@@ -453,8 +453,9 @@ the CLI can run it over a whole corpus.
 
 `pha bench score` (P4) compares each reading — and the machine merge — to the
 gold: character error rate under two normalisation profiles (diplomatic and
-modern), per-entry exact match, and a names-only metric (the metric that actually
-decides a prosopography: names, places, dates). Honesty rules from
+modern), word error rate (WER), per-entry exact match, and a names-only metric
+(the metric that actually decides a prosopography: names, places, dates).
+Honesty rules from
 `VLM_BENCHMARK_INFRA_PLAN.md` §11.4 carry over: `n_pages` on every aggregate, no
 global ranking from a small sample, stale gold excluded, provenance shown.
 
@@ -464,6 +465,18 @@ comparison share (a deliberate split/merge is reported, never guessed);
 names are capitalised-token matches, not entity links; the reference merge is
 scored as its first variant (it is a variant digest, and scoring the slashes
 would be meaningless); pages with pending or stale gold are excluded by name.
+Corpus CER is **pooled over gold characters** (`sum(char errors) /
+sum(gold characters)`), not the mean of the page rates. A page whose
+diplomatic-normalised gold text is under `NEARLY_BLANK_MAX_CHARS` (50) is
+**nearly blank**: it is excluded from the main aggregates and listed apart, with
+its own aggregate, because its rate mostly measures invented show-through. The
+per-page rates remain in `pages`; the `nearly_blank` block names the excluded
+pages (see `SCORE_VERSION` 2).
+**WER** is token-level Levenshtein distance on `norm_modern` words
+(substitutions + deletions + insertions, divided by the gold word count). It is
+reported per page as `wer` (with `word_errors` and page-level `gold_words` for
+audit) and at corpus level as pooled `sum(word_errors) / sum(gold_words)` over
+the same text pages, with nearly blank pages listed apart.
 
 ---
 
@@ -650,9 +663,11 @@ bench` command group is the engine. Concretely:
   front matter, so the new reader is scored against it; re-reading or removing a
   recorded reader is what makes a page stale.
 - **Draft saving**: a long page can be saved part-way with **Save draft**
-  (`status: draft`, empty entries allowed). A draft is excluded from scoring and
-  is the page the reviewer resumes from; **Save gold** completes it and applies
-  the non-empty rule.
+  (`status: draft`). A draft is excluded from scoring and is the page the
+  reviewer resumes from; **Save gold** completes it. Empty entries are allowed
+  in a gold too: a reader may insert more lines than the page carries, and the
+  correct gold entry for those extra lines is blank. A refused save re-renders
+  the page with the submitted text intact (never a blank error page).
 - Image resolution: corpus `images/` → declared source directory (in place) →
   PDF rendered on demand into the ignored `<archive>/.pha-test/bench-cache/`.
 - **Conversions done on the real corpora**: `document.path` set for 1577,

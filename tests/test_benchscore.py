@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -80,7 +81,7 @@ def make_corpus(cfg, name="c"):
     return bench.load_corpus(root)
 
 
-def write_gold(corpus, page="001", status=bench.STATUS_GOLD, hash_=None):
+def write_gold(corpus, page="001", status=bench.STATUS_GOLD, hash_=None, body=None):
     meta = {
         "page": page,
         "status": status,
@@ -92,8 +93,18 @@ def write_gold(corpus, page="001", status=bench.STATUS_GOLD, hash_=None):
     p = corpus.gold_path(page)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("---\n" + yaml.safe_dump(meta, sort_keys=False) + "---\n\n"
-                 + GOLD_BODY, encoding="utf-8")
+                 + (GOLD_BODY if body is None else body), encoding="utf-8")
     return p
+
+
+def add_page(corpus, page, gold_entry, body_a, body_b):
+    """Add one page with a custom gold entry and readings for A and B."""
+    for reader, body in (("A", body_a), ("B", body_b)):
+        (corpus.root / reader / f"{page}.md").write_text(
+            HEADER.format(page=page, r=reader, body=body), encoding="utf-8")
+    body = (f"# {page} — Corrected text\n\n## Corrected text\n\n```\n"
+            f"[1] {gold_entry}\n```\n\n## Notes\n\nReviewed.\n")
+    return write_gold(corpus, page=page, body=body)
 
 
 # --------------------------------------------------------------------------- profiles
@@ -116,6 +127,17 @@ def test_cer():
     assert bench.cer("a", "a" + "b" * 10, "diplomatic") > 1
 
 
+def test_wer():
+    assert bench.wer("alpha beta", "alpha beta") == 0.0
+    assert bench.wer("alpha beta", "alpha delta") == 0.5
+    assert bench.wer("alpha beta", "alpha beta extra") == 0.5  # insertion
+    assert bench.wer("alpha beta", "alpha") == 0.5              # deletion
+    assert bench.wer("alpha beta", "") == 1.0
+    assert bench.wer("", "anything") is None
+    # modern normalisation (case, diacritics, long-s, u/v, punctuation)
+    assert bench.wer("Gonçalo uſque", "Goncalo vsqve.") == 0.0
+
+
 def test_name_tokens():
     names = bench.name_tokens("P. Manuel Rodrigues professo de Coimbra. Do Estado.")
     assert "Manuel" in names and "Rodrigues" in names and "Coimbra" in names
@@ -135,7 +157,10 @@ def test_score_page(cfg):
     a = row["readers"]["A"]
     b = row["readers"]["B"]
     assert a["cer_diplomatic"] == 0.0 and a["cer_modern"] == 0.0
+    assert a["wer"] == 0.0 and a["word_errors"] == 0
+    assert a["word_errors"] is not None and row["gold_words"] > 0
     assert b["cer_diplomatic"] > 0
+    assert b["wer"] > 0
     assert a["entry_exact"] == [2, 2]
     assert b["entry_exact"] == [1, 2]
     assert a["names"][1] >= 3
@@ -176,15 +201,81 @@ def test_score_corpus_writes_artefacts_and_caveats(cfg):
     assert "001,A," in csv_text
 
 
+def test_score_corpus_pools_cer_over_gold_characters(cfg):
+    corpus = make_corpus(cfg)
+    write_gold(corpus)
+    gold2 = "a" * 60
+    add_page(corpus, "002", gold2, gold2, "b" * 120)
+    res = bench.score_corpus(corpus, write=True)
+    assert len(res["pages"]) == 2
+    assert all(not p["nearly_blank"] for p in res["pages"])
+    for key in ("A", "B"):
+        included = [p for p in res["pages"] if key in p["readers"]]
+        errors = sum(p["readers"][key]["char_errors_diplomatic"] for p in included)
+        chars = sum(p["gold_chars"]["diplomatic"] for p in included)
+        agg = res["aggregates"][key]
+        assert agg["char_errors_diplomatic"] == errors
+        assert agg["gold_chars_diplomatic"] == chars
+        assert agg["cer_diplomatic"] == round(errors / chars, 6)
+        word_errors = sum(p["readers"][key]["word_errors"] for p in included)
+        gold_words = sum(p["gold_words"] for p in included)
+        assert agg["word_errors"] == word_errors
+        assert agg["gold_words"] == gold_words
+        assert agg["wer"] == round(word_errors / gold_words, 6)
+    # It is a pooled rate, not the arithmetic mean of the page rates.
+    rates = [p["readers"]["B"]["cer_diplomatic"] for p in res["pages"]]
+    assert (res["aggregates"]["B"]["cer_diplomatic"]
+            != round(sum(rates) / len(rates), 6))
+    csv_text = (corpus.root / "scores" / "results.csv").read_text()
+    assert "gold_chars_diplomatic" in csv_text.splitlines()[0]
+    assert "char_errors_diplomatic" in csv_text.splitlines()[0]
+
+
+def test_nearly_blank_page_is_reported_apart(cfg):
+    corpus = make_corpus(cfg)
+    write_gold(corpus)
+    add_page(corpus, "002", "[empty]", "[empty]", "junk " * 50)
+    res = bench.score_corpus(corpus, write=True)
+    page2 = next(p for p in res["pages"] if p["page"] == "002")
+    assert page2["nearly_blank"] is True
+    assert page2["gold_chars"]["diplomatic"] < bench.NEARLY_BLANK_MAX_CHARS
+    assert res["nearly_blank"]["pages"] == ["002"]
+    assert res["nearly_blank"]["threshold_chars"] == bench.NEARLY_BLANK_MAX_CHARS
+    assert res["aggregates"]["A"]["pages"] == 1
+    assert res["aggregates"]["A"]["cer_diplomatic"] == 0.0
+    assert res["nearly_blank"]["aggregates"]["A"]["pages"] == 1
+    assert res["nearly_blank"]["aggregates"]["B"]["cer_diplomatic"] > 1
+    assert any("nearly blank" in c for c in res["caveats"])
+
+    html_text = benchui.render_corpus(benchui.Workbench(cfg), corpus).decode()
+    assert "Nearly blank pages" in html_text and "002" in html_text
+    assert "WER" in html_text
+    table = benchexport._score_table(res)
+    assert "Nearly blank pages" in table and "002" in table
+    assert "WER" in table
+
+
 def test_scores_render_in_the_workbench(cfg):
     corpus = make_corpus(cfg)
     write_gold(corpus)
     bench.score_corpus(corpus, write=True)
     wb = benchui.Workbench(cfg)
     html_text = benchui.render_corpus(wb, corpus).decode()
-    assert "Scores" in html_text and "CER dipl." in html_text
+    assert "Scores" in html_text and "CER dipl." in html_text and "WER" in html_text
     assert "Model A" in html_text or "A" in html_text
     assert "screen for failure" in html_text
+    assert "What the scores mean" in html_text
+    assert "word error rate" in html_text
+
+
+def test_cli_score_prints_metric_explanations(cfg, capsys):
+    corpus = make_corpus(cfg)
+    write_gold(corpus)
+    assert bench.cmd_score(
+        cfg, SimpleNamespace(corpus=str(corpus.root), dry_run=True, json=False)) == 0
+    out = capsys.readouterr().out
+    assert "What the scores mean" in out
+    assert "character error rate" in out and "word error rate" in out
 
 
 # --------------------------------------------------------------------------- export
@@ -216,7 +307,9 @@ def test_export_site(cfg, tmp_path):
     assert str(cfg.data) not in page_html
     index = (out / "index.html").read_text()
     assert "Test corpus" in index and "CER dipl." in index
+    assert "What the scores mean" in index and "word error rate" in index
     assert "data/results.json" in index
+    assert "What the scores mean" in page_html
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["pages"] == ["001"] and manifest["scores"] is True
     assert str(cfg.data) not in json.dumps(manifest)

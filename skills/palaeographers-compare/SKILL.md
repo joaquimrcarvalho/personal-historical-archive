@@ -70,10 +70,12 @@ the agent's work whenever the draft is wrong.
 
 3. **Build the comparison draft.** `pha bench compare <corpus>` writes
    `comparison/` — profile `tabular` for numbered catalogue rows, `lines` for
-   free text, `auto` by default. It is a mechanical draft: entries are aligned
-   by row number or by line position. **It overwrites `comparison/`**, so if the
-   folder holds a hand-edited edition, commit it (or copy it aside) before
-   rerunning.
+   free text, `auto` by default. `auto` picks `tabular` only when every reading
+   on the page looks tabular; mixed formats fall back to positional `lines`, and
+   a reader with no reading is aligned line by line as `[missing]`, not treated
+   as a divergent page. It is a mechanical draft: entries are aligned by row
+   number or by line position. **It overwrites `comparison/`**, so if the folder
+   holds a hand-edited edition, commit it (or copy it aside) before rerunning.
 
 4. **Edit the comparison where the draft is wrong.** This is the skill's real
    work: split or merge entries the mechanical pass got wrong, align a missed
@@ -101,13 +103,20 @@ the agent's work whenever the draft is wrong.
 7. **Human review.** The reviewer works in `pha bench serve` (the page image
    beside the stacked readings; a draggable divider sets the split). **Save
    draft** keeps a part-finished page for the next session (`status: draft`,
-   excluded from scoring); **Save gold** completes it. Agents do not edit
-   `human/` — see below.
+   excluded from scoring); **Save gold** completes it. Empty gold entries are
+   valid: a reader may add extra lines the page does not carry, and the correct
+   gold for those extra lines is blank. A refused save keeps the submitted text
+   in the form beside the error. Agents do not edit `human/` — see below.
 
 8. **Score and export.** `pha bench score <corpus>` writes
    `scores/results.json` (pending and stale gold pages excluded, with the
    reasons and the caveats); `pha bench export <corpus> --out DIR` writes a
-   self-contained static site.
+   self-contained static site. Corpus CER is pooled over gold characters (sum
+   of character errors / sum of gold characters), not the mean of page rates;
+   nearly blank pages (under 50 gold characters) are listed apart and excluded
+   from the main aggregates. `WER` is word-level Levenshtein over `norm_modern`
+   words (substitutions + deletions + insertions / gold word count), pooled
+   the same way.
 
 ## Benchmark state
 

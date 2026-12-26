@@ -1,6 +1,7 @@
 # Enhancement request — historical-OCR metrics and repeated-run stability for `pha bench`
 
-**Status:** DRAFT — proposed 2026-12-19, not implemented.
+**Status:** PARTLY IMPLEMENTED (2026-12-26) — WER (F1) is implemented; the
+rest is still proposed.
 **Written against:** pha 0.56.2.
 **Relates to:** `src/personal_historical_archive/bench.py` (`norm_diplomatic`,
 `norm_modern`, `cer`, `name_tokens`, `score_page`, `score_corpus`,

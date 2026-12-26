@@ -1057,11 +1057,14 @@ def build_comparison(corpus: Corpus, profile: str = "auto",
             continue
         use = profile
         if profile == "auto":
-            tabular_readers = sum(1 for t in texts if looks_tabular(t))
-            # two tabular readers, or a page where a table meets a blank/verso
-            # leaf: the tabular profile's divergent branch keeps each in full
-            mixed = any((t or "").strip() and not looks_tabular(t) for t in texts)
-            use = "tabular" if tabular_readers >= 2 or (tabular_readers and mixed) else "lines"
+            present = [t for t in texts if t is not None]
+            tabular_readers = sum(1 for t in present if looks_tabular(t))
+            # Only a page whose readings ALL look tabular is aligned by row
+            # number. Mixed formats (one reader numbers its rows, another writes
+            # lines) used to pick tabular and then dump every full page into one
+            # entry per reader; positional lines is the honest draft there.
+            use = ("tabular" if present and tabular_readers == len(present)
+                   else "lines")
         if use == "tabular":
             lines, ctx, n_total, n_same, n_diff = _comparison_tabular(corpus, page, texts)
         else:
@@ -1144,8 +1147,11 @@ def _comparison_tabular(corpus: Corpus, page: str,
 def _comparison_lines(corpus: Corpus, page: str,
                       texts: list[str | None]) -> tuple[list[str], str, int, int, int]:
     arrays = [_lines_of(t or "") for t in texts]
-    if any(not a for a in arrays) and any(arrays):
-        # fundamental divergence: each reading in full, as its own [n] entry
+    present_arrays = [a for t, a in zip(texts, arrays) if t is not None]
+    if any(not a for a in present_arrays) and any(present_arrays):
+        # fundamental divergence between the readings that exist: each in full,
+        # as its own [n] entry. A reader with no file is NOT divergence; it is
+        # aligned line by line as [missing] (nothing to compare there).
         blocks = [f"[{k}] 1. {' '.join(arr) or '[missing]'}"
                   for k, arr in enumerate(arrays, 1)]
         return (blocks,
@@ -1627,7 +1633,34 @@ def page_view(corpus: Corpus, page: str) -> dict:
 
 # --------------------------------------------------------------------------- scoring
 
-SCORE_VERSION = 1
+# v2: aggregate CER is pooled over gold characters (sum of character errors /
+# sum of gold characters), not the mean of the per-page rates; nearly blank
+# pages are reported apart and excluded from the main aggregates.
+SCORE_VERSION = 2
+
+# One-line explanations of the score-table columns; shown by the CLI, the
+# workbench and the static export so a number cannot be read without its meaning.
+SCORE_COLUMN_HELP: tuple[tuple[str, str], ...] = (
+    ("pages", "pages contributing to this aggregate; nearly blank pages are "
+              "listed apart"),
+    ("CER dipl.", "character error rate: character edits / gold characters, "
+                  "case-folded; diacritics and punctuation kept — lower is better"),
+    ("CER mod.", "character error rate after modern normalisation (long-s, "
+                 "accents, u/v, punctuation) — lower is better"),
+    ("WER", "word error rate: word substitutions + deletions + insertions / "
+            "gold words — lower is better"),
+    ("entry", "share of aligned entries exactly matching the gold after "
+              "modern normalisation — higher is better"),
+    ("names", "share of gold capitalised name tokens found in the reading "
+              "(not entity-linked) — higher is better"),
+    ("partial", "this reader did not read every page in the aggregate"),
+)
+
+# A scored page whose gold text has fewer than this many characters (after
+# diplomatic normalisation) is "nearly blank": its rate is dominated by how
+# much show-through a reader invented, not by how well it reads text. Such
+# pages are listed apart and excluded from the corpus aggregates.
+NEARLY_BLANK_MAX_CHARS = 50
 
 # A capitalised token that is a name, not a sentence-opening function word.
 NAME_RE = re.compile(r"[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÿ'’\-]{2,}")
@@ -1672,12 +1705,8 @@ def norm_modern(text: str) -> str:
 PROFILES = {"diplomatic": norm_diplomatic, "modern": norm_modern}
 
 
-def cer(gold: str, reading: str, profile: str) -> float | None:
-    """Character error rate of ``reading`` against ``gold`` (0 = identical).
-
-    Uses difflib's character alignment (no dependency); a replacement counts as
-    the longer of the two spans, so CER can exceed 1 when a reader adds text.
-    """
+def _cer_parts(gold: str, reading: str, profile: str) -> tuple[int, int] | None:
+    """(character errors, gold characters) for one profile; None if no gold."""
     norm = PROFILES[profile]
     g = norm(gold or "")
     r = norm(reading or "")
@@ -1686,7 +1715,56 @@ def cer(gold: str, reading: str, profile: str) -> float | None:
     sm = difflib.SequenceMatcher(a=g, b=r, autojunk=False)
     errors = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in sm.get_opcodes()
                  if tag != "equal")
-    return round(errors / len(g), 6)
+    return errors, len(g)
+
+
+def cer(gold: str, reading: str, profile: str) -> float | None:
+    """Character error rate of ``reading`` against ``gold`` (0 = identical).
+
+    Uses difflib's character alignment (no dependency); a replacement counts as
+    the longer of the two spans, so CER can exceed 1 when a reader adds text.
+    """
+    parts = _cer_parts(gold, reading, profile)
+    if parts is None:
+        return None
+    errors, gold_chars = parts
+    return round(errors / gold_chars, 6)
+
+
+def _word_errors(gold_words: list[str], reading_words: list[str]) -> int:
+    """Token-level Levenshtein distance: substitutions + deletions + insertions."""
+    prev = list(range(len(reading_words) + 1))
+    for i, gold_word in enumerate(gold_words, 1):
+        cur = [i]
+        for j, reading_word in enumerate(reading_words, 1):
+            cur.append(min(prev[j] + 1,                 # deletion from gold
+                           cur[j - 1] + 1,              # insertion into reading
+                           prev[j - 1] + (gold_word != reading_word)))
+        prev = cur
+    return prev[-1]
+
+
+def _wer_parts(gold: str, reading: str) -> tuple[int, int] | None:
+    """(word errors, gold words) on the modern normalisation; None if no gold."""
+    g = norm_modern(gold or "").split()
+    if not g:
+        return None
+    r = norm_modern(reading or "").split()
+    return _word_errors(g, r), len(g)
+
+
+def wer(gold: str, reading: str) -> float | None:
+    """Word error rate: (substitutions + deletions + insertions) / gold words.
+
+    Both sides use ``norm_modern`` and are split on whitespace. A word edit
+    costs 1 whatever its length, so an inserted word adds 1 to the numerator
+    and WER can exceed 1 when a reader adds text.
+    """
+    parts = _wer_parts(gold, reading)
+    if parts is None:
+        return None
+    errors, gold_words = parts
+    return round(errors / gold_words, 6)
 
 
 def name_tokens(text: str) -> list[str]:
@@ -1820,6 +1898,12 @@ def score_page(corpus: "Corpus", page: str) -> dict:
     if not gold_entries:
         return {"scored": False, "reason": "gold has no [n] entries"}
     gold_text = _page_text_from_entries(gold_entries)
+    gold_chars = {
+        "diplomatic": len(norm_diplomatic(gold_text)),
+        "modern": len(norm_modern(gold_text)),
+    }
+    gold_words = len(norm_modern(gold_text).split())
+    nearly_blank = gold_chars["diplomatic"] < NEARLY_BLANK_MAX_CHARS
 
     comp = corpus.comparison_path(page)
     comp_entries = []
@@ -1835,9 +1919,18 @@ def score_page(corpus: "Corpus", page: str) -> dict:
             continue
         if key == "reference" and divergent:
             continue
+        d_parts = _cer_parts(gold_text, reading, "diplomatic")
+        m_parts = _cer_parts(gold_text, reading, "modern")
+        w_parts = _wer_parts(gold_text, reading)
         row: dict = {
-            "cer_diplomatic": cer(gold_text, reading, "diplomatic"),
-            "cer_modern": cer(gold_text, reading, "modern"),
+            "cer_diplomatic": (round(d_parts[0] / d_parts[1], 6)
+                               if d_parts else None),
+            "cer_modern": (round(m_parts[0] / m_parts[1], 6)
+                           if m_parts else None),
+            "char_errors_diplomatic": d_parts[0] if d_parts else None,
+            "char_errors_modern": m_parts[0] if m_parts else None,
+            "wer": round(w_parts[0] / w_parts[1], 6) if w_parts else None,
+            "word_errors": w_parts[0] if w_parts else None,
         }
         # entry-exact: only where the comparison and the gold share the number
         exact = total = 0
@@ -1879,7 +1972,56 @@ def score_page(corpus: "Corpus", page: str) -> dict:
     if not scores:
         return {"scored": False, "reason": "no readings and no reference"}
     return {"scored": True, "divergent": divergent, "readers": scores,
-            "gold_entries": len(gold_entries)}
+            "gold_entries": len(gold_entries), "gold_chars": gold_chars,
+            "gold_words": gold_words, "nearly_blank": nearly_blank}
+
+
+def _pooled_aggregates(page_rows: list[dict], keys: list[str]) -> dict[str, dict]:
+    """Aggregate these page rows, pooling character errors over gold characters."""
+    out: dict[str, dict] = {}
+    for key in keys:
+        members = [p for p in page_rows if key in p.get("readers", {})]
+        if not members:
+            continue
+        rows = [p["readers"][key] for p in members]
+        d_pairs = [(r["char_errors_diplomatic"], p["gold_chars"]["diplomatic"])
+                   for p, r in zip(members, rows)
+                   if r.get("char_errors_diplomatic") is not None]
+        m_pairs = [(r["char_errors_modern"], p["gold_chars"]["modern"])
+                   for p, r in zip(members, rows)
+                   if r.get("char_errors_modern") is not None]
+        w_pairs = [(r["word_errors"], p["gold_words"])
+                   for p, r in zip(members, rows)
+                   if r.get("word_errors") is not None]
+        d_errors = sum(e for e, _ in d_pairs)
+        d_chars = sum(n for _, n in d_pairs)
+        m_errors = sum(e for e, _ in m_pairs)
+        m_chars = sum(n for _, n in m_pairs)
+        w_errors = sum(e for e, _ in w_pairs)
+        w_words = sum(n for _, n in w_pairs)
+        exact_ok = sum(r["entry_exact"][0] for r in rows)
+        exact_n = sum(r["entry_exact"][1] for r in rows)
+        names_ok = sum(r["names"][0] for r in rows)
+        names_n = sum(r["names"][1] for r in rows)
+        out[key] = {
+            "pages": len(rows),
+            "char_errors_diplomatic": d_errors,
+            "gold_chars_diplomatic": d_chars,
+            "char_errors_modern": m_errors,
+            "gold_chars_modern": m_chars,
+            "cer_diplomatic": round(d_errors / d_chars, 6) if d_chars else None,
+            "cer_modern": round(m_errors / m_chars, 6) if m_chars else None,
+            "word_errors": w_errors,
+            "gold_words": w_words,
+            "wer": round(w_errors / w_words, 6) if w_words else None,
+            "entry_exact": round(exact_ok / exact_n, 6) if exact_n else None,
+            "entry_total": exact_n,
+            "names_found": names_ok,
+            "names_total": names_n,
+            "names": round(names_ok / names_n, 6) if names_n else None,
+            "partial": len(rows) < len(page_rows),
+        }
+    return out
 
 
 def score_corpus(corpus: "Corpus", write: bool = True,
@@ -1898,39 +2040,29 @@ def score_corpus(corpus: "Corpus", write: bool = True,
     keys: list[str] = [r.dir for r in corpus.readers]
     if any("reference" in p.get("readers", {}) for p in page_rows):
         keys.append("reference")
-    aggregates: dict[str, dict] = {}
-    for key in keys:
-        rows = [p["readers"][key] for p in page_rows if key in p.get("readers", {})]
-        if not rows:
-            continue
-        cers = [r["cer_diplomatic"] for r in rows if r["cer_diplomatic"] is not None]
-        cers2 = [r["cer_modern"] for r in rows if r["cer_modern"] is not None]
-        exact_ok = sum(r["entry_exact"][0] for r in rows)
-        exact_n = sum(r["entry_exact"][1] for r in rows)
-        names_ok = sum(r["names"][0] for r in rows)
-        names_n = sum(r["names"][1] for r in rows)
-        aggregates[key] = {
-            "pages": len(rows),
-            "cer_diplomatic": round(sum(cers) / len(cers), 6) if cers else None,
-            "cer_modern": round(sum(cers2) / len(cers2), 6) if cers2 else None,
-            "entry_exact": round(exact_ok / exact_n, 6) if exact_n else None,
-            "entry_total": exact_n,
-            "names_found": names_ok,
-            "names_total": names_n,
-            "names": round(names_ok / names_n, 6) if names_n else None,
-            "partial": len(rows) < len(page_rows),
-        }
+    text_pages = [p for p in page_rows if not p.get("nearly_blank")]
+    blank_pages = [p for p in page_rows if p.get("nearly_blank")]
+    aggregates = _pooled_aggregates(text_pages, keys)
+    blank_aggregates = _pooled_aggregates(blank_pages, keys)
     caveats: list[str] = []
-    n = len(page_rows)
-    if n == 0:
+    n = len(text_pages)
+    if not page_rows:
         caveats.append("no page has a valid gold: score nothing until a page "
                        "is human-corrected and not stale")
+    elif n == 0:
+        caveats.append("all scored pages are nearly blank: no pooled CER to "
+                       "compare; read the nearly blank pages apart")
     elif n < 5:
         caveats.append(f"n_pages={n}: a screen for failure, not a ranking")
     if excluded:
         caveats.append(f"{len(excluded)} page(s) excluded: "
                        + ", ".join(f"{e['page']} ({e['reason']})" for e in excluded[:6])
                        + (" …" if len(excluded) > 6 else ""))
+    if blank_pages:
+        caveats.append(
+            f"{len(blank_pages)} nearly blank page(s) excluded from the aggregates "
+            f"and listed apart (fewer than {NEARLY_BLANK_MAX_CHARS} gold characters): "
+            + ", ".join(p["page"] for p in blank_pages))
     partial = [k for k, a in aggregates.items() if a["partial"]]
     if partial:
         caveats.append("partial coverage: " + ", ".join(partial)
@@ -1938,6 +2070,12 @@ def score_corpus(corpus: "Corpus", write: bool = True,
                          "comparable to the full-coverage rows")
     caveats.append("names are token-level and diacritic-insensitive; they are "
                    "not entity-linked, so a variant spelling scores as a miss")
+    caveats.append("CER aggregates are pooled over gold characters: sum of "
+                   "character errors / sum of gold characters, not a mean of "
+                   "page rates")
+    caveats.append("WER aggregates are pooled over gold words: word-level "
+                   "Levenshtein distance (substitutions + deletions + "
+                   "insertions) / sum of gold words, on the modern profile")
     caveats.append("CER uses difflib character alignment on the printed "
                    "normalisation profile; it is a screen, not a grade")
     results = {
@@ -1960,6 +2098,11 @@ def score_corpus(corpus: "Corpus", write: bool = True,
         "pages": page_rows,
         "excluded": excluded,
         "aggregates": aggregates,
+        "nearly_blank": {
+            "threshold_chars": NEARLY_BLANK_MAX_CHARS,
+            "pages": [p["page"] for p in blank_pages],
+            "aggregates": blank_aggregates,
+        },
         "caveats": caveats,
     }
     if write:
@@ -1979,16 +2122,26 @@ def write_scores(out_dir: Path, results: dict) -> None:
 def _write_scores_csv(path: Path, pages: list[dict]) -> None:
     import csv
 
-    cols = ["page", "reader", "cer_diplomatic", "cer_modern", "entry_ok",
-            "entry_total", "names_found", "names_total", "chars"]
+    cols = ["page", "reader", "cer_diplomatic", "cer_modern", "wer", "entry_ok",
+            "entry_total", "names_found", "names_total", "chars",
+            "gold_chars_diplomatic", "gold_chars_modern",
+            "char_errors_diplomatic", "char_errors_modern", "nearly_blank",
+            "word_errors", "gold_words"]
     with path.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(cols)
         for p in pages:
             for reader, r in sorted(p["readers"].items()):
+                gc = p.get("gold_chars") or {}
                 w.writerow([p["page"], reader, r["cer_diplomatic"], r["cer_modern"],
+                            r.get("wer", ""),
                             r["entry_exact"][0], r["entry_exact"][1],
-                            r["names"][0], r["names"][1], r["chars"]])
+                            r["names"][0], r["names"][1], r["chars"],
+                            gc.get("diplomatic", ""), gc.get("modern", ""),
+                            r.get("char_errors_diplomatic", ""),
+                            r.get("char_errors_modern", ""),
+                            p.get("nearly_blank", False),
+                            r.get("word_errors", ""), p.get("gold_words", "")])
 
 
 # --------------------------------------------------------------------------- CLI
@@ -2004,6 +2157,19 @@ def _print_table(rows: list[list[str]], headers: list[str]) -> None:
         print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
 
 
+def _aggregate_table_rows(aggregates: dict[str, dict]) -> list[list[str]]:
+    return [
+        [key, str(a["pages"]),
+         "—" if a["cer_diplomatic"] is None else f"{a['cer_diplomatic']:.3f}",
+         "—" if a["cer_modern"] is None else f"{a['cer_modern']:.3f}",
+         "—" if a.get("wer") is None else f"{a['wer']:.3f}",
+         "—" if a["entry_exact"] is None else f"{a['entry_exact']:.1%}",
+         "—" if a["names"] is None else f"{a['names']:.1%}",
+         "partial" if a["partial"] else ""]
+        for key, a in aggregates.items()
+    ]
+
+
 def cmd_score(cfg: Config, args) -> int:
     corpus = resolve_corpus(cfg, args.corpus)
     res = score_corpus(corpus, write=not args.dry_run,
@@ -2013,17 +2179,35 @@ def cmd_score(cfg: Config, args) -> int:
         return 0
     print(f"corpus: {corpus.title}")
     print(f"scored pages: {len(res['pages'])}; excluded: {len(res['excluded'])}")
+    blank = res.get("nearly_blank") or {}
+    blank_pages = blank.get("pages") or []
+    if blank_pages:
+        print(f"nearly blank pages: {len(blank_pages)} (excluded from the "
+              "score totals; listed apart)")
     if res["aggregates"]:
-        rows = []
-        for key, a in res["aggregates"].items():
-            rows.append([key, str(a["pages"]),
-                         "—" if a["cer_diplomatic"] is None else f"{a['cer_diplomatic']:.3f}",
-                         "—" if a["cer_modern"] is None else f"{a['cer_modern']:.3f}",
-                         "—" if a["entry_exact"] is None else f"{a['entry_exact']:.1%}",
-                         "—" if a["names"] is None else f"{a['names']:.1%}",
-                         "partial" if a["partial"] else ""])
-        _print_table(rows, ["reader", "pages", "CER dipl.", "CER mod.",
-                            "entry", "names", ""])
+        _print_table(_aggregate_table_rows(res["aggregates"]),
+                     ["reader", "pages", "CER dipl.", "CER mod.",
+                      "WER", "entry", "names", ""])
+    if blank_pages:
+        detail = []
+        pages_by_id = {p["page"]: p for p in res["pages"]}
+        for page in blank_pages:
+            gc = (pages_by_id.get(page) or {}).get("gold_chars") or {}
+            chars = gc.get("diplomatic")
+            detail.append(f"{page} ({chars} gold chars)" if chars is not None
+                          else page)
+        print()
+        print("Nearly blank pages (excluded from the totals; fewer than "
+              f"{blank.get('threshold_chars', NEARLY_BLANK_MAX_CHARS)} gold chars): "
+              + ", ".join(detail))
+        if blank.get("aggregates"):
+            _print_table(_aggregate_table_rows(blank["aggregates"]),
+                         ["reader", "pages", "CER dipl.", "CER mod.",
+                          "WER", "entry", "names", ""])
+    if res["aggregates"]:
+        print("\nWhat the scores mean:")
+        for label, explanation in SCORE_COLUMN_HELP:
+            print(f"  {label:<9} {explanation}")
     print()
     for caveat in res["caveats"]:
         print(f"  · {caveat}")

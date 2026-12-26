@@ -15,8 +15,9 @@ chat surface. This app owns the one writable surface of the benchmark pipeline
 
 It never writes readings, library files or the database. Every save is guarded:
 the file must not have changed since it was loaded, the entries must be
-contiguous and non-empty, a reviewer must be identified, and the structural
-checks that `pha bench verify` applies run in-process first.
+contiguous, a reviewer must be identified, and the structural checks that
+`pha bench verify` applies run in-process first. Empty gold entries are allowed:
+a reader may have inserted more lines than the page carries.
 
 Served with the standard library (`http.server`) and the shared `viewer.py`
 shell: no Node, no build step, no new dependency, no network.
@@ -507,6 +508,29 @@ def _fmt(x, pct: bool = False) -> str:
     return f"{x:.1%}" if pct else f"{x:.3f}"
 
 
+def _aggregate_row_html(aggregates: dict) -> str:
+    out = []
+    for key, a in (aggregates or {}).items():
+        out.append(
+            "<tr><td>" + esc(key) + "</td>"
+            f"<td>{a.get('pages')}</td>"
+            f"<td>{_fmt(a.get('cer_diplomatic'))}</td>"
+            f"<td>{_fmt(a.get('cer_modern'))}</td>"
+            f"<td>{_fmt(a.get('wer'))}</td>"
+            f"<td>{_fmt(a.get('entry_exact'), True)}</td>"
+            f"<td>{_fmt(a.get('names'), True)}</td>"
+            f"<td>{'partial' if a.get('partial') else ''}</td></tr>")
+    return "".join(out)
+
+
+def _score_help_html() -> str:
+    items = "".join(
+        f"<li><strong>{esc(label)}</strong> — {esc(explanation)}</li>"
+        for label, explanation in bench.SCORE_COLUMN_HELP)
+    return ('<details class="score-help" open><summary>What the scores mean'
+            f'</summary><ul class="muted">{items}</ul></details>')
+
+
 def _scores_html(corpus: bench.Corpus) -> str:
     path = corpus.root / "scores" / "results.json"
     if not path.is_file():
@@ -517,24 +541,34 @@ def _scores_html(corpus: bench.Corpus) -> str:
         res = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return '<h2>Scores</h2><p class="err">scores/results.json is unreadable.</p>'
-    rows = []
-    for key, a in (res.get("aggregates") or {}).items():
-        rows.append(
-            "<tr><td>" + esc(key) + "</td>"
-            f"<td>{a.get('pages')}</td>"
-            f"<td>{_fmt(a.get('cer_diplomatic'))}</td>"
-            f"<td>{_fmt(a.get('cer_modern'))}</td>"
-            f"<td>{_fmt(a.get('entry_exact'), True)}</td>"
-            f"<td>{_fmt(a.get('names'), True)}</td>"
-            f"<td>{'partial' if a.get('partial') else ''}</td></tr>")
+    rows = _aggregate_row_html(res.get("aggregates") or {})
     caveats = "".join(f"<li>{esc(c)}</li>" for c in res.get("caveats") or [])
+    near = res.get("nearly_blank") or {}
+    near_pages = near.get("pages") or []
+    near_html = ""
+    if near_pages:
+        by_page = {p.get("page"): p for p in res.get("pages") or []}
+        detail = ", ".join(
+            f"{page} ({((by_page.get(page) or {}).get('gold_chars') or {}).get('diplomatic')} gold chars)"
+            for page in near_pages)
+        near_html = (
+            '<h3>Nearly blank pages <span class="muted">(excluded from the totals '
+            'above)</span></h3>'
+            f'<p class="muted">Gold under {esc(str(near.get("threshold_chars", "")))} '
+            f'characters: {esc(detail)}</p>'
+            '<div class="verify"><table><thead><tr><th>reader</th><th>pages</th>'
+            '<th>CER dipl.</th><th>CER mod.</th><th>WER</th><th>entry</th><th>names</th>'
+            '<th></th></tr></thead><tbody>'
+            + _aggregate_row_html(near.get("aggregates") or {})
+            + '</tbody></table></div>')
     return ('<h2>Scores <span class="muted">(' + esc(str(res.get("generated_at", "")))
             + ')</span></h2>'
             '<div class="verify"><table><thead><tr><th>reader</th><th>pages</th>'
-            '<th>CER dipl.</th><th>CER mod.</th><th>entry</th><th>names</th>'
-            '<th></th></tr></thead><tbody>' + "".join(rows)
-            + '</tbody></table></div>'
-            f'<ul class="muted">{caveats}</ul>')
+            '<th>CER dipl.</th><th>CER mod.</th><th>WER</th><th>entry</th><th>names</th>'
+            '<th></th></tr></thead><tbody>' + rows
+            + '</tbody></table></div>' + near_html
+            + _score_help_html()
+            + f'<ul class="muted">{caveats}</ul>')
 
 
 def _readings_html(row: dict) -> str:
@@ -553,7 +587,8 @@ def _readings_html(row: dict) -> str:
 
 def render_page(wb: Workbench, corpus: bench.Corpus, page: str,
                 error: str = "", saved: bool = False,
-                saved_status: str = "", reviewed: list[int] | None = None) -> bytes:
+                saved_status: str = "", reviewed: list[int] | None = None,
+                form_fields: dict | None = None) -> bytes:
     data = wb.page_data(corpus, page)
     rel = _rel(wb, corpus)
     ids = corpus.page_ids()
@@ -624,12 +659,17 @@ def render_page(wb: Workbench, corpus: bench.Corpus, page: str,
                       + esc(", ".join(flags)) + "</span>")
         done = (f'<label class="donebox" title="mark this entry as reviewed">'
                 f'<input type="checkbox" data-done="{row["num"]}"> reviewed</label>')
+        text = row["text"]
+        if form_fields is not None and f"e{row['num']}" in form_fields:
+            text = str(form_fields.get(f"e{row['num']}") or "")
         entries_html.append(
             f'<div class="entry"><h4>[{row["num"]}] {badge}{done}</h4>'
             f'<div class="readings">{_readings_html(row)}</div>'
-            f'<textarea name="e{row["num"]}" spellcheck="false">{esc(row["text"])}</textarea>'
+            f'<textarea name="e{row["num"]}" spellcheck="false">{esc(text)}</textarea>'
             "</div>")
     reviewer = data["meta"].get("reviewed_by") or corpus.gold_reviewer or ""
+    if form_fields is not None and "reviewer" in form_fields:
+        reviewer = str(form_fields.get("reviewer") or "")
     status = data["status"]
     body = (f'{_head(corpus.title, " · " + esc(page))}'
             f'<main class="bench-main"><p>'
@@ -814,9 +854,9 @@ def save_gold(wb: Workbench, corpus: bench.Corpus, page: str,
     disk is not overwritten; a renumbered entry is refused; the structural
     verifier runs before the write.
 
-    ``status`` is ``human-corrected`` (the gold) or ``draft``. A draft may have
-    empty entries — that is what saving part-way means — and is excluded from
-    scoring; it is still the page the reviewer resumes from.
+    ``status`` is ``human-corrected`` (the gold) or ``draft``. Empty entries
+    are allowed in both: a reader can add lines the page does not carry, so its
+    correct entry is blank. A draft is excluded from scoring either way.
     """
     status = {"gold": bench.STATUS_GOLD, "draft": bench.STATUS_DRAFT}.get(status, status)
     if status not in (bench.STATUS_GOLD, bench.STATUS_DRAFT):
@@ -840,10 +880,6 @@ def save_gold(wb: Workbench, corpus: bench.Corpus, page: str,
     texts: dict[int, str] = {}
     for n in nums:
         value = str(fields.get(f"e{n}") or "").strip()
-        if not value and status == bench.STATUS_GOLD:
-            raise SaveError(f"entry [{n}] is empty — the gold cannot lose an "
-                            "entry; write the reading, use Save draft, or rebuild "
-                            "the comparison", HTTPStatus.BAD_REQUEST)
         texts[n] = value
     block = "\n".join(f"[{n}] {texts[n]}".rstrip() for n in nums)
 
@@ -1009,8 +1045,18 @@ class Handler(BaseHTTPRequestHandler):
                 if status not in (bench.STATUS_GOLD, bench.STATUS_DRAFT):
                     raise SaveError(f"unknown save status {status!r}",
                                     HTTPStatus.BAD_REQUEST)
-                save_gold(self.wb, c, fields.get("p", ""), fields,
-                          fields.get("token", ""), status=status)
+                try:
+                    save_gold(self.wb, c, fields.get("p", ""), fields,
+                              fields.get("token", ""), status=status)
+                except SaveError as exc:
+                    # Never throw away a long page of edits just because a
+                    # guard refused this save: put the submitted text back in
+                    # the form beside the error message.
+                    self._html(int(exc.status), render_page(
+                        self.wb, c, fields.get("p", ""), error=str(exc),
+                        reviewed=read_review(c, fields.get("p", "")),
+                        form_fields=fields))
+                    return
                 rel = _rel(self.wb, c)
                 self._redirect(_link("/page", c=rel, p=fields.get("p", ""),
                                      saved=status))

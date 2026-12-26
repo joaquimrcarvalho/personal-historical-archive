@@ -90,26 +90,59 @@ def _gold_badge(corpus: bench.Corpus, page: str) -> str:
     return "".join(out)
 
 
+def _score_help_html() -> str:
+    items = "".join(
+        f"<li><strong>{esc(label)}</strong> — {esc(explanation)}</li>"
+        for label, explanation in bench.SCORE_COLUMN_HELP)
+    return ('<details class="small score-help"><summary>What the scores mean'
+            f'</summary><ul>{items}</ul></details>')
+
+
 def _score_table(results: dict) -> str:
-    rows = []
-    for key, a in (results.get("aggregates") or {}).items():
-        def fmt(v, pct=False):
-            if v is None:
-                return "—"
-            return f"{v:.1%}" if pct else f"{v:.3f}"
-        rows.append(
-            "<tr><td>" + esc(key) + "</td>"
-            f"<td>{a.get('pages')}</td><td>{fmt(a.get('cer_diplomatic'))}</td>"
-            f"<td>{fmt(a.get('cer_modern'))}</td>"
-            f"<td>{fmt(a.get('entry_exact'), True)}</td>"
-            f"<td>{fmt(a.get('names'), True)}</td>"
-            f"<td>{'partial' if a.get('partial') else ''}</td></tr>")
+    def fmt(v, pct=False):
+        if v is None:
+            return "—"
+        return f"{v:.1%}" if pct else f"{v:.3f}"
+
+    def agg_rows(aggregates):
+        out = []
+        for key, a in (aggregates or {}).items():
+            out.append(
+                "<tr><td>" + esc(key) + "</td>"
+                f"<td>{a.get('pages')}</td><td>{fmt(a.get('cer_diplomatic'))}</td>"
+                f"<td>{fmt(a.get('cer_modern'))}</td>"
+                f"<td>{fmt(a.get('wer'))}</td>"
+                f"<td>{fmt(a.get('entry_exact'), True)}</td>"
+                f"<td>{fmt(a.get('names'), True)}</td>"
+                f"<td>{'partial' if a.get('partial') else ''}</td></tr>")
+        return "".join(out)
+
+    rows = agg_rows(results.get("aggregates") or {})
     caveats = "".join(f"<li>{esc(c)}</li>" for c in results.get("caveats") or [])
+    near = results.get("nearly_blank") or {}
+    near_pages = near.get("pages") or []
+    near_html = ""
+    if near_pages:
+        by_page = {p.get("page"): p for p in results.get("pages") or []}
+        detail = ", ".join(
+            f"{page} ({((by_page.get(page) or {}).get('gold_chars') or {}).get('diplomatic')} gold chars)"
+            for page in near_pages)
+        near_html = (
+            '<h3>Nearly blank pages <span class="small">(excluded from the scores '
+            'above)</span></h3>'
+            f'<p class="small">Gold under {esc(str(near.get("threshold_chars", "")))} '
+            f'characters: {esc(detail)}</p>'
+            '<table><thead><tr><th>reader</th><th>pages</th>'
+            '<th>CER dipl.</th><th>CER mod.</th><th>WER</th><th>entry</th><th>names</th>'
+            '<th></th></tr></thead><tbody>'
+            + agg_rows(near.get("aggregates") or {})
+            + "</tbody></table>")
     return ('<h2>Scores</h2><table><thead><tr><th>reader</th><th>pages</th>'
-            '<th>CER dipl.</th><th>CER mod.</th><th>entry</th><th>names</th>'
-            '<th></th></tr></thead><tbody>' + "".join(rows)
-            + "</tbody></table>"
-            f'<ul class="small">{caveats}</ul>')
+            '<th>CER dipl.</th><th>CER mod.</th><th>WER</th><th>entry</th><th>names</th>'
+            '<th></th></tr></thead><tbody>' + rows
+            + "</tbody></table>" + near_html
+            + _score_help_html()
+            + f'<ul class="small">{caveats}</ul>')
 
 
 def _provenance(meta: dict) -> str:
@@ -175,12 +208,14 @@ def _page_html(corpus: bench.Corpus, page: str, image_rel: str | None,
                 lines.append(
                     f"<tr><td>{esc(key)}</td><td>{r.get('cer_diplomatic')}</td>"
                     f"<td>{r.get('cer_modern')}</td>"
+                    f"<td>{r.get('wer')}</td>"
                     f"<td>{r['entry_exact'][0]}/{r['entry_exact'][1]}</td>"
                     f"<td>{r['names'][0]}/{r['names'][1]}</td></tr>")
             page_scores = ('<h2>This page</h2><table><thead><tr><th>reader</th>'
-                           '<th>CER dipl.</th><th>CER mod.</th><th>entry</th>'
+                           '<th>CER dipl.</th><th>CER mod.</th><th>WER</th><th>entry</th>'
                            '<th>names</th></tr></thead><tbody>'
-                           + "".join(lines) + "</tbody></table>")
+                           + "".join(lines) + "</tbody></table>"
+                           + _score_help_html())
     body = (f'<header><strong>{esc(corpus.title)}</strong>'
             f'<span class="spacer"></span><span class="small">{esc(page)}</span></header>'
             f'<main class="export-main">{"".join(nav)}'
