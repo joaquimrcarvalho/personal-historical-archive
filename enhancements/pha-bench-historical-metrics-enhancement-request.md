@@ -185,11 +185,21 @@ currently discards the usage. This is what turns "which model is best" into
 
 ### F10 — contamination note/probe (lower priority)
 
-Levchenko's dataset is unpublished/offline; our 1577 scans come from a
-published digitisation. Add a corpus-level `provenance:` field
-(published/unpublished) shown in the report, and optionally a no-image
-"memorisation probe" (ask the model for the page text without the image).
-Document the limitation; no scoring change.
+Levchenko's dataset is unpublished/offline, so it cannot be in a training set.
+For our 1577 corpus the provenance is **not recorded**: the archive has no
+bibliographic reference or sidecar for these catalogues (the archive
+description says dates and shelf marks come from the file names), `bench.yaml`
+has no source field, and the image EXIF is a Nikon E8700 photograph of 2004 —
+a photograph of a sixteenth-century **manuscript** catalogue, not a known
+digital publication. The risk is therefore **unknown**, not established; this
+draft previously said the scans "come from a published digitisation" without
+a source, and that is not supported.
+
+Add a corpus-level `provenance:` field (`published` / `unpublished` /
+`unknown`, default `unknown`) shown in the report — filled in by whoever
+knows where the images came from — and optionally a no-image "memorisation
+probe" (ask the model for the page text without the image). Document the
+limitation; no scoring change.
 
 ## 4. Acceptance
 
