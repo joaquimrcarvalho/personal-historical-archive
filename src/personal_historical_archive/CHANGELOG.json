@@ -822,6 +822,24 @@
           "commit": "b2312c3245ec"
         }
       ]
+    },
+    "0.59.0": {
+      "date": "2026-12-27",
+      "summary": "A benchmark corpus is self-contained: its palaeographer prompt and document prompt are files in the corpus (copied once from the archive), bench run reads only them, each reading records the prompt hash, and pha bench serve shows and edits the prompt.",
+      "changes": [
+        {
+          "type": "feat",
+          "scope": "bench",
+          "text": "a corpus owns its palaeographer prompt, so a benchmark is reproducible",
+          "commit": "ca0223438656"
+        },
+        {
+          "type": "docs",
+          "scope": "bench",
+          "text": "the 1577 corpus provenance is unknown, not \"published\"",
+          "commit": "f485e9cb9869"
+        }
+      ]
     }
   }
 }
