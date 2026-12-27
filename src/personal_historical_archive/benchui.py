@@ -12,6 +12,8 @@ chat surface. This app owns the one writable surface of the benchmark pipeline
     human/<page>.md                  the gold, with front matter + readings_hash
     reference/<page>.md              optional, generated (never hand-edited)
     comparison/<page>.md             optional, generated
+    palaeographer.md, prompt.md      the corpus's own prompts (edit here to tune
+                                     the benchmark; the archive is not touched)
 
 It never writes readings, library files or the database. Every save is guarded:
 the file must not have changed since it was loaded, the entries must be
@@ -496,6 +498,7 @@ def render_corpus(wb: Workbench, corpus: bench.Corpus, verify: bool = False,
             f'<code>reference/</code>, and recomputes <code>scores/</code> — '
             f'never the gold.</span></div>'
             f'<div class="bench-grid">{"".join(cards)}</div>'
+            f'{_prompt_html(wb, corpus)}'
             f'{_scores_html(corpus)}'
             f'{verify_html}</main>')
     return html_page(f"pha bench — {corpus.title}", body,
@@ -569,6 +572,60 @@ def _scores_html(corpus: bench.Corpus) -> str:
             + '</tbody></table></div>' + near_html
             + _score_help_html()
             + f'<ul class="muted">{caveats}</ul>')
+
+
+def _prompt_html(wb: Workbench, corpus: bench.Corpus) -> str:
+    """The corpus's own prompts, shown and editable here.
+
+    The benchmark's prompt is a file in the benchmark folder (never the archive's
+    `palaeographers/` file): this panel is where it is read and tuned. A save
+    changes only this corpus.
+    """
+    rel = _rel(wb, corpus)
+    path = bench.corpus_prompt_path(corpus)
+    doc_path = bench.corpus_document_prompt_path(corpus)
+
+    def form(which: str, name: str, text: str, rows: int = 24) -> str:
+        return (
+            f'<form method="post" action="/prompt" class="prompt-form">'
+            f'<input type="hidden" name="token" value="{wb.token}">'
+            f'<input type="hidden" name="c" value="{esc(rel)}">'
+            f'<input type="hidden" name="which" value="{which}">'
+            f'<textarea name="text" rows="{rows}" spellcheck="false" '
+            f'style="width:100%;font-family:ui-monospace,monospace;font-size:.82rem">'
+            f'{esc(text)}</textarea>'
+            f'<div class="savebar" style="position:static">'
+            f'<button type="submit">save {esc(name)}</button>'
+            f'<span class="muted">writes only this corpus ({esc(name)}) — the '
+            f'archive prompt is not touched</span></div></form>')
+
+    if path is None:
+        return ('<h2 id="prompt">Palaeographer prompt</h2>'
+                '<p class="muted">No corpus prompt file yet. <code>pha bench run</code> '
+                'copies the prompt the corpus would use into '
+                f'<code>{esc(bench.CORPUS_PROMPT_FILE)}</code>; or install one with '
+                '<code>pha bench prompt &lt;corpus&gt; --from &lt;id&gt;</code>.</p>')
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    sha = bench.corpus_prompt_sha(corpus) or ""
+    doc_text = doc_path.read_text(encoding="utf-8") if doc_path else ""
+    doc_html = ""
+    if doc_path is not None:
+        doc_html = ('<details><summary>Document prompt <span class="muted">'
+                    f'sha256 {esc(hashlib.sha256(doc_text.encode()).hexdigest()[:16])}…'
+                    '</span></summary>'
+                    + form("document", bench.CORPUS_DOC_PROMPT_FILE, doc_text, rows=3)
+                    + '</details>')
+    return (
+        '<section id="prompt"><h2>Palaeographer prompt <span class="muted">'
+        f'{esc(path.name)} · sha256 {esc(sha[:16])}…</span></h2>'
+        '<p class="muted">This benchmark sends this file (not '
+        '<code>palaeographers/</code> in the archive). Edit it to tune the prompt '
+        'for this corpus only; re-run the readings to apply a change.</p>'
+        + form("palaeographer", path.name, text)
+        + doc_html + '</section>')
 
 
 def _readings_html(row: dict) -> str:
@@ -1080,6 +1137,27 @@ class Handler(BaseHTTPRequestHandler):
                     raise SaveError("bad reviewed list", HTTPStatus.BAD_REQUEST) from None
                 self._send(200, b'{"ok":true}', "application/json")
 
+            elif path == "/prompt":
+                if not secrets.compare_digest(str(fields.get("token") or ""),
+                                              self.wb.token):
+                    raise SaveError("stale form token", HTTPStatus.CONFLICT)
+                c = self.wb.corpus(fields.get("c", ""))
+                which = fields.get("which") or "palaeographer"
+                if which == "document":
+                    target = c.root / bench.CORPUS_DOC_PROMPT_FILE
+                else:
+                    target = c.root / (c.prompt or bench.CORPUS_PROMPT_FILE)
+                if "text" not in fields:
+                    raise SaveError("no prompt text", HTTPStatus.BAD_REQUEST)
+                text = fields["text"]
+                if len(text.encode("utf-8")) > MAX_FORM_BYTES:
+                    raise SaveError("prompt too large", HTTPStatus.BAD_REQUEST)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name + ".tmp")
+                tmp.write_text(text, encoding="utf-8")
+                tmp.replace(target)
+                self._redirect(_link("/corpus", c=_rel(self.wb, c),
+                                     notice=f"saved {target.name}"))
             elif path == "/build":
                 c = self.wb.corpus(fields.get("c", ""))
                 if not secrets.compare_digest(str(fields.get("token") or ""), self.wb.token):

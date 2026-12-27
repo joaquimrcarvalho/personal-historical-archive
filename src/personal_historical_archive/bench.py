@@ -58,6 +58,18 @@ RESERVED_DIRS = {
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 PDF_EXTS = (".pdf",)
 
+# The two prompts a benchmark run sends, kept INSIDE the corpus:
+#   palaeographer.md — the rules prompt (front matter + text), a copy of an
+#                      archive palaeographers/<id>.md taken when the corpus was set up
+#   prompt.md        — the document prompt appended after the rules ("Extract
+#                      text from this image", or a document-specific prompt)
+# A benchmark is an experiment: its prompt must not be the live archive file,
+# which can be edited after the run or between two runs of the same corpus, and
+# which may also be shared with ordinary scans. These copies are the corpus's
+# own; `pha bench run` reads only them.
+CORPUS_PROMPT_FILE = "palaeographer.md"
+CORPUS_DOC_PROMPT_FILE = "prompt.md"
+
 NON_PAGE = {"overview.md", "README.md"}
 
 M1 = "## Entry-by-entry comparison"
@@ -126,6 +138,7 @@ class Corpus:
     editing_rule_notes: list[dict] = field(default_factory=list)
     notes: str = ""
     rights: str = ""
+    prompt: str = ""          # corpus-relative palaeographer prompt file (default constant)
     configured: bool = False
 
     # -- paths ------------------------------------------------------------
@@ -502,8 +515,143 @@ def load_corpus(root: Path) -> Corpus:
         editing_rule_notes=_rule_notes(rules_raw),
         notes=str(raw.get("notes") or ""),
         rights=str(raw.get("rights") or ""),
+        prompt=str(raw.get("prompt") or ""),
         configured=configured,
     )
+
+
+def corpus_prompt_path(corpus: Corpus) -> Path | None:
+    """The corpus's own palaeographer prompt file, or None when it has none.
+
+    `bench.yaml` may name another corpus-relative file with `prompt:`;
+    otherwise it is `<corpus>/palaeographer.md`.
+    """
+    name = (corpus.prompt or CORPUS_PROMPT_FILE).strip()
+    if not name:
+        return None
+    p = Path(name)
+    if not p.is_absolute():
+        p = corpus.root / p
+    return p if p.is_file() else None
+
+
+def corpus_document_prompt_path(corpus: Corpus) -> Path | None:
+    """The corpus's own document prompt (`prompt.md`), or None."""
+    p = corpus.root / CORPUS_DOC_PROMPT_FILE
+    return p if p.is_file() else None
+
+
+def corpus_prompt_sha(corpus: Corpus) -> str | None:
+    p = corpus_prompt_path(corpus)
+    if p is None:
+        return None
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def corpus_prompt_short_sha(corpus: Corpus) -> str | None:
+    sha = corpus_prompt_sha(corpus)
+    return sha[:16] + "…" if sha else None
+
+
+def _corpus_document_path(corpus: Corpus, cfg: Config) -> Path | None:
+    if not corpus.document:
+        return None
+    p = Path(corpus.document)
+    if not p.is_absolute():
+        p = cfg.data / p
+    return p
+
+
+def _resolved_rules_id(corpus: Corpus, cfg: Config) -> tuple[str, str]:
+    """The archive palaeographer a corpus has been using, and where that came from.
+
+    Used only to make the ONE-TIME copy into the corpus: the same resolution
+    `pha test` would perform (bench.yaml id -> document sidecar -> archive
+    default). After the copy exists it is never consulted again for the run.
+    """
+    if corpus.palaeographer:
+        return corpus.palaeographer, "bench.yaml palaeographer"
+    p = _corpus_document_path(corpus, cfg)
+    if p is not None and p.exists():
+        from .sidecar import resolve_sidecar
+
+        file_dir = p if p.is_dir() else p.parent
+        sc = resolve_sidecar(cfg.dropbox, file_dir,
+                             stem=None if p.is_dir() else p.stem)
+        spec = getattr(sc, "palaeographer", None)
+        rules = getattr(spec, "rules", "") if spec is not None else ""
+        if rules:
+            return rules, str(getattr(sc, "source", "") or "document sidecar")
+    return (cfg.active_palaeographer, "archive default palaeographer")
+
+
+def install_corpus_prompt(corpus: Corpus, cfg: Config,
+                          palaeographer: str | None = None,
+                          force: bool = False) -> Path:
+    """Copy the palaeographer prompt INTO the corpus (once) and return its path.
+
+    The copy is verbatim (front matter and text), so the corpus owns exactly
+    what it will send. It is read from the archive's `palaeographers/<id>.md`
+    at this moment only; an existing corpus prompt is never overwritten
+    unless `force` (an edited benchmark prompt is the point of the exercise).
+    """
+    target = corpus.root / (corpus.prompt or CORPUS_PROMPT_FILE)
+    if target.is_file() and not force:
+        return target
+    pid = (palaeographer or "").strip()
+    if pid:
+        origin = "requested"
+    elif corpus.palaeographer:
+        pid, origin = corpus.palaeographer, "bench.yaml"
+    else:
+        pid, origin = _resolved_rules_id(corpus, cfg)
+    pal = cfg.palaeographers.get(pid)
+    if pal is None:
+        raise SystemExit(
+            f"no archive palaeographer {pid!r} to copy — configured: "
+            f"{sorted(cfg.palaeographers)}; pass --from <id>, or write "
+            f"{target.name} by hand")
+    source = getattr(pal, "prompt_file", None)
+    try:
+        text = Path(source).read_text(encoding="utf-8") if source and Path(source).is_file() \
+            else pal.prompt_text
+    except OSError:
+        text = pal.prompt_text
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return target
+
+
+def install_corpus_document_prompt(corpus: Corpus, cfg: Config,
+                                   force: bool = False) -> Path:
+    """Copy the document prompt the document would resolve to INTO the corpus.
+
+    Same reason as `install_corpus_prompt`: the text appended after the
+    palaeographer rules ("Extract text from this image") is part of what the
+    reader was asked, so the corpus keeps it. Written once; never overwritten.
+    """
+    target = corpus.root / CORPUS_DOC_PROMPT_FILE
+    if target.is_file() and not force:
+        return target
+    text = ""
+    p = _corpus_document_path(corpus, cfg)
+    if p is not None and p.exists():
+        from .extract import resolve_prompt
+
+        stem = p.name if p.is_dir() else p.stem
+        file_dir = p if p.is_dir() else p.parent
+        text, _src = resolve_prompt(stem, file_dir, cfg.dropbox, cfg.prompts,
+                                    explicit=None, kind="prompt")
+    if not text:
+        from .extract import DEFAULT_PROMPT
+
+        text = DEFAULT_PROMPT
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return target
 
 
 def looks_like_corpus(d: Path) -> bool:
@@ -1444,26 +1592,37 @@ def build_reference(corpus: Corpus, readings: int | None = None,
 
 
 def _reading_header(reader: Reader, label: str, source: str, pha_page: int,
-                    rules: str) -> str:
+                    rules: str, prompt_sha: str = "") -> str:
+    if prompt_sha:
+        # A reading made with a corpus prompt: name the file it came from and
+        # its hash, so a later edit of the prompt cannot be confused with what
+        # this reading was actually told.
+        provenance = (
+            f"corpus prompt {CORPUS_PROMPT_FILE} (sha256 {prompt_sha[:16]}…), "
+            f"editor pass OFF\n"
+            f"Palaeographer prompt: {CORPUS_PROMPT_FILE} (sha256 {prompt_sha})\n")
+    else:
+        provenance = (
+            f"pha palaeographer {rules or 'default'}, editor pass OFF\n"
+            f"Palaeographer rules: palaeographers/{rules or 'default'}.md\n")
     return (
         f"# Benchmark: {label} — {reader.name}\n\n"
         f"Source: {source} (pha page {pha_page})\n"
         f"Model: {reader.name} via {reader.access or 'unknown access'} "
-        f"(model `{reader.model or '?'}`); pha palaeographer {rules or 'default'}, "
-        f"editor pass OFF\n"
-        f"Palaeographer rules: palaeographers/{rules or 'default'}.md\n\n"
-        "## Transcription\n\n"
+        f"(model `{reader.model or '?'}`); {provenance}"
+        "\n## Transcription\n\n"
     )
 
 
 def _write_reading(corpus: Corpus, reader: Reader, page: str, body: str,
-                   source: str, pha_page: int) -> Path:
+                   source: str, pha_page: int, prompt_sha: str = "") -> Path:
     dest = corpus.reader_path(reader, page)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fence = "```"
     while fence in body:
         fence += "`"
-    text = (_reading_header(reader, page, source, pha_page, corpus.palaeographer)
+    text = (_reading_header(reader, page, source, pha_page, corpus.palaeographer,
+                            prompt_sha=prompt_sha)
             + f"{fence}\n{body}\n{fence}\n")
     dest.write_text(text, encoding="utf-8")
     return dest
@@ -1529,6 +1688,23 @@ def harvest(corpus: Corpus, cfg: Config, pages: Iterable[str] | None = None,
                   "to use the archive's default model). A benchmark that runs an "
                   "unrecorded model is not a benchmark.")
 
+    # The prompt is the corpus's own: seeded once from what the archive would
+    # have resolved (for an old corpus), then read from here and nowhere else.
+    prompt_path = corpus_prompt_path(corpus)
+    document_prompt_path = corpus_document_prompt_path(corpus)
+    if not dry_run:
+        if prompt_path is None:
+            prompt_path = install_corpus_prompt(corpus, cfg)
+            print(f"prompt : copied the archive palaeographer prompt -> "
+                  f"{prompt_path.relative_to(corpus.root)} (now the corpus's own; "
+                  f"editing the archive's rules no longer changes this benchmark)")
+        if document_prompt_path is None:
+            document_prompt_path = install_corpus_document_prompt(corpus, cfg)
+            print(f"prompt : copied the document prompt -> "
+                  f"{document_prompt_path.relative_to(corpus.root)}")
+    prompt_sha = (hashlib.sha256(prompt_path.read_bytes()).hexdigest()
+                  if prompt_path is not None else "")
+
     page_ids = list(pages) if pages else corpus.page_ids()
     if not page_ids:
         raise SystemExit("no pages: pass --pages or put page files in the corpus")
@@ -1570,7 +1746,9 @@ def harvest(corpus: Corpus, cfg: Config, pages: Iterable[str] | None = None,
     for page, n, r in todo:
         try:
             res = testrun.run_test(
-                cfg, str(target), pages=1, palaeographer=corpus.palaeographer or None,
+                cfg, str(target), pages=1,
+                palaeographer_file=str(prompt_path) if prompt_path else None,
+                prompt=str(document_prompt_path) if document_prompt_path else None,
                 editor="none",
                 model=None if r.model in ("", "default") else r.model,
                 max_tokens=max_tokens,
@@ -1599,7 +1777,7 @@ def harvest(corpus: Corpus, cfg: Config, pages: Iterable[str] | None = None,
             failures.append({"page": page, "reader": r.dir, "error": note})
             print(f"  [FAIL] {r.dir} p{n} ({page}): {note}", file=sys.stderr, flush=True)
             continue
-        _write_reading(corpus, r, page, text, source, n)
+        _write_reading(corpus, r, page, text, source, n, prompt_sha=prompt_sha)
         made += 1
         print(f"  [ok]   {r.dir:28s} p{n} {page} ({len(text)} chars)", flush=True)
     print(f"\n{made} reading(s) written, {len(failures)} failed")
@@ -2261,6 +2439,14 @@ def cmd_init(cfg: Config, args) -> int:
         print(f"    - {r.dir}: model={r.model or '?'} access={r.access or '?'}")
     if corpus.palaeographer:
         print(f"  rules  : {corpus.palaeographer}")
+    if corpus.palaeographer:
+        try:
+            prompt_path = install_corpus_prompt(corpus, cfg)
+            install_corpus_document_prompt(corpus, cfg)
+            print(f"  prompt : {prompt_path.name} (copied from palaeographers/"
+                  f"{corpus.palaeographer}.md; the corpus's own copy)")
+        except SystemExit as e:
+            print(f"  prompt : not copied — {e}")
     if ignored:
         print(f"  ignored: {', '.join(ignored)} (not in the comparison's reader "
               f"set; --all-readers includes them)")
@@ -2591,8 +2777,41 @@ def cmd_page(cfg: Config, args) -> int:
     return 0
 
 
+def cmd_prompt(cfg: Config, args) -> int:
+    """`pha bench prompt <corpus>` — show (or install) the corpus's own prompt."""
+    corpus = resolve_corpus(cfg, args.corpus)
+    from_id = getattr(args, "from_palaeographer", None)
+    if from_id:
+        target = install_corpus_prompt(corpus, cfg, palaeographer=from_id, force=True)
+        doc = install_corpus_document_prompt(corpus, cfg)
+        print(f"wrote {target.relative_to(corpus.root)} "
+              f"(copied from archive palaeographer {from_id})")
+        print(f"wrote {doc.relative_to(corpus.root)} (the document prompt)")
+        return 0
+    path = corpus_prompt_path(corpus)
+    if path is None:
+        print(f"no corpus prompt yet: {corpus.root / CORPUS_PROMPT_FILE} is missing")
+        print(f"  install one:  pha bench prompt {args.corpus} --from <palaeographer-id>")
+        print("  (or `pha bench run` copies the prompt the corpus would use)")
+        return 1
+    sha = corpus_prompt_sha(corpus)
+    text = path.read_text(encoding="utf-8")
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "path": str(path), "sha256": sha,
+            "document_prompt": str(corpus_document_prompt_path(corpus) or ""),
+            "text": text,
+        }, ensure_ascii=False, indent=2))
+        return 0
+    print(f"{path}  (sha256 {sha})")
+    print()
+    print(text)
+    return 0
+
+
 COMMANDS = {
     "serve": cmd_serve,
+    "prompt": cmd_prompt,
     "init": cmd_init,
     "list": cmd_list,
     "status": cmd_status,

@@ -6070,6 +6070,15 @@ def main(argv: list[str] | None = None) -> None:
     bref.add_argument("--dry-run", action="store_true")
     bref.set_defaults(fn=cmd_bench)
 
+    bprompt = bnsub.add_parser(
+        "prompt", help="show the corpus's own palaeographer prompt (or copy one in)")
+    bprompt.add_argument("corpus")
+    bprompt.add_argument("--from", dest="from_palaeographer", default=None, metavar="ID",
+                         help="copy the archive palaeographers/<ID>.md into the corpus "
+                              "(replaces the corpus prompt)")
+    bprompt.add_argument("--json", action="store_true")
+    bprompt.set_defaults(fn=cmd_bench)
+
     brun = bnsub.add_parser(
         "run", help="produce readings with `pha test` (never writes to the archive)")
     brun.add_argument("corpus")

@@ -1,7 +1,8 @@
 # Enhancement request — historical-OCR metrics and repeated-run stability for `pha bench`
 
-**Status:** PARTLY IMPLEMENTED (2026-12-26) — WER (F1) is implemented; the
-rest is still proposed.
+**Status:** PARTLY IMPLEMENTED — WER (F1) is implemented (2026-12-26); the
+corpus-owned prompt (F6's first part) is implemented (2026-12-27); the rest
+is still proposed.
 **Written against:** pha 0.56.2.
 **Relates to:** `src/personal_historical_archive/bench.py` (`norm_diplomatic`,
 `norm_modern`, `cer`, `name_tokens`, `score_page`, `score_corpus`,

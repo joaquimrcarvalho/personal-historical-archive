@@ -360,6 +360,28 @@ explains why the 1577 corpus passes today only with a warning.
 
 ---
 
+### The corpus's own prompt (implemented 2026-12-27)
+
+A benchmark is an experiment, so its prompt is **part of the corpus**, not a
+pointer into the archive:
+
+- `<corpus>/palaeographer.md` — the palaeographer rules prompt (front matter +
+  text), copied verbatim from the archive's `palaeographers/<id>.md` when the
+  corpus is set up (`pha bench init --palaeographer …`, or the first `pha bench
+  run`; `pha bench prompt <corpus> --from <id>` to (re)copy one afterwards).
+- `<corpus>/prompt.md` — the document prompt appended after the rules
+  ("Extract text from this image").
+- `pha bench run` resolves **only these files**: the archive's
+  `palaeographers/` folder and the document's `pha.yaml` are not consulted, so
+  editing the archive prompt cannot change a finished (or half-run) benchmark,
+  and editing a benchmark prompt cannot change the archive.
+- Each reading's header records the prompt file and its sha256.
+- `pha bench serve` shows both prompts on the corpus page; they are editable
+  there (a save writes only that corpus file).
+
+Still proposed (F6, rest): prompt variants per reader (`prompt A/B`) and the
+multi-page `context:` option.
+
 ## 6. The workbench (`pha bench serve`)
 
 ### Screens and routes

@@ -144,8 +144,32 @@ def _doc_slug(path: Path) -> str:
 def _resolve_palaeographer(
     cfg: Config, path: Path, sc, pal_override: str | None,
     model_override: str | None, temperature: float | None, max_tokens: int | None,
+    palaeographer_file: str | Path | None = None,
 ) -> tuple[Palaeographer, str, str | None]:
-    """Return (palaeographer, pal_id, source) with overrides applied."""
+    """Return (palaeographer, pal_id, source) with overrides applied.
+
+    `palaeographer_file` is the benchmark corpus's OWN prompt file
+    (`<corpus>/palaeographer.md`): it replaces the archive's
+    `palaeographers/<id>.md` and the document sidecar's rules, so a census
+    benchmark's prompt is a fixed file inside the corpus and never the live
+    archive prompt. The model still comes from `model_override` (the reader's).
+    """
+    if palaeographer_file is not None:
+        from .config import _palaeographer_from_frontmatter
+
+        fpath = Path(palaeographer_file)
+        pal = _palaeographer_from_frontmatter(fpath.stem,
+                                              fpath.read_text(encoding="utf-8"),
+                                              fpath, {})
+        if pal is None:
+            raise KeyError(f"not a palaeographer prompt file: {fpath}")
+        pal = cfg.resolve_model(pal, model_override)
+        if temperature is not None:
+            pal = dataclasses.replace(pal, temperature=temperature)
+        if max_tokens is not None:
+            pal = dataclasses.replace(pal, max_tokens=max_tokens)
+        return pal, fpath.stem, str(fpath)
+
     file_dir = _file_dir(path)
     model_id = None
     if sc.palaeographer:
@@ -374,6 +398,7 @@ def _test_doc(
     model: str | None, prompt: str | None, temperature: float | None, max_tokens: int | None,
     verbose: bool,
     page: int | None = None,
+    palaeographer_file: str | Path | None = None,
 ) -> DocResult:
     file_dir = _file_dir(path)
     sidecar = resolve_sidecar(cfg.dropbox, file_dir, stem=(path.stem if not path.is_dir() else None))
@@ -395,7 +420,8 @@ def _test_doc(
 
     # --- resolve stages -----------------------------------------------------
     pal, pal_id, pal_src = _resolve_palaeographer(
-        cfg, path, sidecar, pal_override, model, temperature, max_tokens)
+        cfg, path, sidecar, pal_override, model, temperature, max_tokens,
+        palaeographer_file=palaeographer_file)
     plan = _resolve_editor(cfg, path, sidecar, ed_override, model, temperature, max_tokens)
     encoders = _resolve_encoders(cfg, path, sidecar, enc_override, model, temperature, max_tokens)
 
@@ -751,6 +777,7 @@ def run_test(
     max_tokens: int | None = None,
     verbose: bool = True,
     page: int | None = None,
+    palaeographer_file: str | Path | None = None,
 ) -> dict:
     """Run the pipeline on a sample of pages and write the output to a scratch dir.
 
@@ -780,7 +807,7 @@ def run_test(
         for doc_path in docs:
             dr = _test_doc(cfg, doc_path, scratch, scratch_renders, pages, randomize, seed,
                            palaeographer, editor, encoder, model, prompt, temperature, max_tokens,
-                           verbose, page=page)
+                           verbose, page=page, palaeographer_file=palaeographer_file)
             documents.append(dr)
 
         summary: dict = {
