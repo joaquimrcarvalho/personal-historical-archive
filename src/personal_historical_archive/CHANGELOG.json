@@ -840,6 +840,18 @@
           "commit": "f485e9cb9869"
         }
       ]
+    },
+    "0.60.0": {
+      "date": "2026-12-27",
+      "summary": "Archive AGENTS.md gains a housekeeping section: scratch and one-off scripts live under .pha, derived PDF artefacts stay out of the content tree, durable material lives in visible tracked folders, and backups/deletions need provenance.",
+      "changes": [
+        {
+          "type": "docs",
+          "scope": "agents",
+          "text": "add housekeeping guidance for archive scratch and derived files",
+          "commit": "2d3bece7d514"
+        }
+      ]
     }
   }
 }
