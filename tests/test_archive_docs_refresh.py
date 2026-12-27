@@ -144,6 +144,17 @@ def test_standard_agents_md_lists_every_bundled_skill():
         assert f"`{skill_dir.name}`" in section, f"skill {skill_dir.name} missing from the table"
 
 
+def test_standard_agents_md_says_where_housekeeping_material_goes():
+    """Scratch, derived files and durable material have explicit homes."""
+    agents = ai.ARCHIVE_AGENTS_MD
+    assert "## 7. Housekeeping: what belongs where" in agents
+    assert ".pha/tmp/<session>/" in agents
+    assert ".pha/scripts/" in agents
+    assert ".pha/derived/" in agents
+    assert "notes/research/" in agents and "notes/attachments/" in agents
+    assert "Before deleting any hidden directory" in agents
+
+
 def test_repo_contract_documents_the_same_signature():
     """The checkout's always-loaded AGENTS.md carries the same rule as the
     archive template, and the release runbook points at it."""

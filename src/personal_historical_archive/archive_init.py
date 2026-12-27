@@ -469,6 +469,40 @@ anything from it.
   (`python -m personal_historical_archive`). Read it if `pha` is not found.
 - `README.md` covers installation, `pha set archive-dir` and everyday commands.
   `pha doctor` says which OCR engines are missing and how to install them.
+
+## 7. Housekeeping: what belongs where
+
+- **Hidden entries are machine state, not archive content.** Among hidden
+  entries at the archive root keep only `.git/`, `.gitignore` and `.pha/`; an
+  existing documented workspace (e.g. `.lq-qa/`) is migrated, not deleted on
+  sight. Never put research notes, transcriptions, QA evidence or a backup you
+  need in a dot directory: Git, backups and people skip them. Pha's expected
+  paths inside `.pha/` (location, handoffs, skills backup) stay put.
+- **One scratch area.** Agent scratch goes in `.pha/tmp/<session>/` and is
+  deleted at the end of the session. One-off helper scripts go in
+  `.pha/scripts/` or the system temp directory; scripts worth keeping live in
+  tracked tooling (`local-tools/`, with its README, where the archive has it).
+  Do not create more top-level `.tmp*`, `.dsh-work`, `.team`, `.writing`,
+  `.staging` or dated scratch directories.
+- **Derived artefacts are not content.** Page images, crops and intermediate
+  text extracted from a PDF go under `.pha/derived/<collection>/<document>/<job>/`
+  — never in `dropbox/` (pha would scan them) or `library/`. Record the source
+  path/hash and the command that produced them; the output is ignored and
+  rebuildable, not a source to cite.
+- **Durable material goes in the visible, tracked tree.** Research dossiers go
+  in `notes/research/<topic>/` (or an ordinary note); QA decisions, audits and
+  collations in `notes/qa/`; upstream bug reports and enhancement requests in
+  `reports/pha-feedback/`; page images and source backups in `notes/attachments/`.
+  The archivist decides the exact folder; the point is that it is not a dot
+  directory.
+- **A backup that must survive names what it is for**: its document or topic
+  and a date/reason, beside that document. A generic hidden `.tmp` is not a
+  backup. If the version is already in Git history, do not keep another copy.
+- **Before deleting any hidden directory**, search `notes/` for its path and
+  read the backlog for explicit "do not delete" warnings. A generated workdir
+  that notes cite is evidence, not scratch: write down its status and how long
+  it is kept. `renders/`, `archive.db*` and `.pha/vector-cache` are regenerable
+  caches — never hand-edit them; `.pha-test/` is cleared with `pha test --clean`.
 """
 
 ARCHIVE_GITIGNORE = """# pha archive — keep user-facing data, exclude generated/temp files
@@ -489,6 +523,8 @@ scan.lock
 # pha: machine-local tool location (describes THIS machine, not archive content)
 .pha/
 pha-location.md
+
+# agent scratch: .pha/tmp/, .pha/scripts/, .pha/derived/ (covered by .pha/ above)
 
 # NOTE: dropbox/, library/, palaeographers/, editors/, encoders/, notes/ and
 # skills/ are kept, as are the docs (README.md, AGENTS.md, PIPELINE.md) — they
